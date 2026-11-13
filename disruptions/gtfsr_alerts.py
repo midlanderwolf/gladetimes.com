@@ -119,7 +119,12 @@ def handle_alert(situation_number, alert, feed, source, operator, current_situat
             )
         if trip.trip_id:
             trip_ids.add(trip.trip_id)
-            if not informed_entity.stop_id:
+            # a trip + route with no stop (or a trip + route + stop, where the
+            # stop just identifies which running of the route/trip is meant,
+            # e.g. its origin) means the whole journey is affected - as
+            # opposed to a trip + stop with no route, e.g. Ember's "stop
+            # moved" alerts, which affect just one stop of the journey
+            if not informed_entity.stop_id or informed_entity.route_id:
                 journeys.add((trip.trip_id, trip.start_date))
         if not (informed_entity.route_id or informed_entity.stop_id or trip.trip_id):
             agency = True

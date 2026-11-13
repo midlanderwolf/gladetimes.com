@@ -13,6 +13,8 @@ from django.db.models import (
     IntegerField,
     OuterRef,
     Prefetch,
+    Q,
+    Subquery,
     prefetch_related_objects,
 )
 from django.db.models.functions import Coalesce
@@ -20,11 +22,22 @@ from django.utils import timezone
 from xmltodict import unparse
 
 from bustimes.utils import get_stop_times
-from disruptions.models import Call
+from disruptions.models import AffectedJourney, Call
 from tfl import countdown
 from vehicles.models import VehicleCode, VehicleJourney
 
 TIMEZONE = ZoneInfo("Europe/London")
+
+# disruptions.models.AffectedJourney.condition values (derived from a GTFS-R
+# alert's effect) that mean this particular journey isn't running at all -
+# as opposed to e.g. "significant delays", where it's still worth showing.
+# Some feeds' effect codes don't reliably match their own wording (e.g.
+# Midland sends "modified service"/"reduced service" interchangeably for a
+# plainly-worded cancellation), so also fall back to the situation's own text
+ALERT_CANCELLATION_CONDITIONS = ("no service", "reduced service")
+ALERT_CANCELLED_Q = Q(condition__in=ALERT_CANCELLATION_CONDITIONS) | Q(
+    situation__summary__icontains="cancel"
+) | Q(situation__text__icontains="cancel")
 
 
 def get_departure_order(departure):
@@ -217,7 +230,10 @@ class TimetableDepartures(Departures):
             "destination": stop_time.destination,
             "link": trip.get_absolute_url(),
             "stop_time": stop_time,
-            "cancelled": stop_time.cancelled,
+            "cancelled": stop_time.cancelled or stop_time.alert_cancelled,
+            "live": stop_time.expected_departure,
+            "disruption_reason": stop_time.disruption_reason
+            or stop_time.alert_disruption_reason,
         }
 
     def get_times(self, date, time=None, trips=None, day_shift=0):
@@ -241,6 +257,45 @@ class TimetableDepartures(Departures):
                         stop_time=OuterRef("id"),
                         condition="notStopping",
                     )
+                ),
+                expected_departure=Subquery(
+                    Call.objects.filter(
+                        journey__date=date,
+                        journey__situation__current=True,
+                        journey__trip=OuterRef("trip"),
+                        stop_time=OuterRef("id"),
+                        condition="delayed",
+                    ).values("departure_time")[:1]
+                ),
+                disruption_reason=Subquery(
+                    Call.objects.filter(
+                        journey__date=date,
+                        journey__situation__current=True,
+                        journey__trip=OuterRef("trip"),
+                        stop_time=OuterRef("id"),
+                    ).values("journey__situation__summary")[:1]
+                ),
+                # whole-journey disruptions from a GTFS-R alert, which (unlike
+                # the manually-created ones above) don't have Call rows for
+                # individual stops - they affect every stop of the trip
+                alert_cancelled=Exists(
+                    AffectedJourney.objects.filter(
+                        ALERT_CANCELLED_Q,
+                        trip=OuterRef("trip"),
+                        date=date,
+                        situation__current=True,
+                        call__isnull=True,
+                    )
+                ),
+                alert_disruption_reason=Subquery(
+                    AffectedJourney.objects.filter(
+                        trip=OuterRef("trip"),
+                        date=date,
+                        situation__current=True,
+                        call__isnull=True,
+                    )
+                    .order_by("-id")
+                    .values("situation__summary")[:1]
                 ),
             )
         ).order_by("departure")

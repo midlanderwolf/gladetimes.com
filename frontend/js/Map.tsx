@@ -230,7 +230,7 @@ export default function BusTimesMap(
   };
 
   useEffect(() => {
-    document.body.classList.toggle(
+    document.documentElement.classList.toggle(
       "dark-mode",
       mapStyle === "dark" ||
       mapStyle === "backup" ||

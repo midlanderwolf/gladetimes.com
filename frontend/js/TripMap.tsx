@@ -11,7 +11,8 @@ type RouteProps = {
 
 export const Route = React.memo(function Route({ times }: RouteProps) {
   const theme = React.useContext(ThemeContext);
-  const darkMode = theme.endsWith("_dark") || theme.endsWith("_satellite");
+  const darkMode =
+    theme === "dark" || theme === "satellite" || theme === "backup";
 
   const stopsStyle: LayerProps = {
     id: "stops",

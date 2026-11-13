@@ -59,6 +59,155 @@ MODES = {
     RouteType.air: "air",
 }
 
+# extended GTFS route types
+# (https://developers.google.com/transit/gtfs/reference/extended-route-types)
+# - not worth their own RouteType members (nothing addresses them by name),
+# just mapped straight onto the same short mode strings above. Service.mode
+# is a CharField(max_length=11), so every value here has to fit in 11 chars.
+MODES.update(
+    {
+        # 100-117: rail
+        100: "rail",
+        101: "rail",
+        102: "rail",
+        103: "rail",
+        104: "rail",
+        105: "rail",
+        106: "rail",
+        107: "rail",
+        108: "rail",
+        109: "rail",
+        110: "rail",
+        111: "rail",
+        112: "rail",
+        113: "rail",
+        114: "rail",
+        115: "rail",
+        116: "rail",
+        117: "rail",
+        # 200-209: coach
+        201: "coach",
+        202: "coach",
+        203: "coach",
+        204: "coach",
+        205: "coach",
+        206: "coach",
+        207: "coach",
+        208: "coach",
+        209: "coach",
+        # 300: suburban railway
+        300: "rail",
+        # 400-405, 500: metro/underground/monorail
+        400: "metro",
+        401: "metro",
+        402: "underground",
+        403: "metro",
+        404: "metro",
+        405: "metro",  # monorail
+        500: "metro",
+        600: "underground",
+        # 700-716: bus
+        701: "bus",
+        702: "bus",
+        703: "bus",
+        704: "bus",
+        705: "bus",
+        706: "bus",
+        707: "bus",
+        708: "bus",
+        709: "bus",
+        710: "bus",
+        711: "bus",
+        712: "bus",
+        713: "bus",
+        714: "bus",
+        715: "bus",
+        716: "bus",
+        # 800: trolleybus
+        800: "trolleybus",
+        # 900-906: tram
+        901: "tram",
+        902: "tram",
+        903: "tram",
+        904: "tram",
+        905: "tram",
+        906: "tram",
+        # 1000-1021: water transport/ferry
+        1000: "ferry",
+        1001: "ferry",
+        1002: "ferry",
+        1003: "ferry",
+        1004: "ferry",
+        1005: "ferry",
+        1006: "ferry",
+        1007: "ferry",
+        1008: "ferry",
+        1009: "ferry",
+        1010: "ferry",
+        1011: "ferry",
+        1012: "ferry",
+        1013: "ferry",
+        1014: "ferry",
+        1015: "ferry",
+        1016: "ferry",
+        1017: "ferry",
+        1018: "ferry",
+        1019: "ferry",
+        1020: "ferry",
+        1021: "ferry",
+        # 1101-1114: air
+        1101: "air",
+        1102: "air",
+        1103: "air",
+        1104: "air",
+        1105: "air",
+        1106: "air",
+        1107: "air",
+        1108: "air",
+        1109: "air",
+        1110: "air",
+        1111: "air",
+        1112: "air",
+        1113: "air",
+        1114: "air",
+        # 1200: ferry
+        1200: "ferry",
+        # 1300-1307: aerial lift/cable car
+        1300: "cable car",
+        1301: "cable car",
+        1302: "cable car",
+        1303: "cable car",
+        1304: "cable car",
+        1305: "cable car",
+        1306: "cable car",
+        1307: "cable car",
+        # 1400-1402: funicular
+        1400: "funicular",
+        1401: "funicular",
+        1402: "funicular",
+        # 1500-1507: taxi
+        1500: "taxi",
+        1501: "taxi",
+        1502: "taxi",
+        1503: "taxi",
+        1504: "taxi",
+        1505: "taxi",
+        1506: "taxi",
+        1507: "taxi",
+        # 1600-1605: self-drive hire (not really a tracked "service", but
+        # included for completeness)
+        1600: "self drive",
+        1601: "hire car",
+        1602: "hire van",
+        1603: "motorbike",
+        1604: "hire cycle",
+        1605: "self drive",
+        # 1700, 1702: miscellaneous
+        1700: "other",
+        1702: "horse drawn",
+    }
+)
+
 
 def _date_str(value) -> str:
     # some feeds (e.g. Renfe) have trailing whitespace after the last column

@@ -109,7 +109,8 @@ export const Locations = React.memo(function Locations({
   locations: VehicleJourneyLocation[];
 }) {
   const theme = React.useContext(ThemeContext);
-  const darkMode = theme.endsWith("_dark") || theme.endsWith("_satellite");
+  const darkMode =
+    theme === "dark" || theme === "satellite" || theme === "backup";
 
   const routeStyle: LayerProps = {
     type: "line",

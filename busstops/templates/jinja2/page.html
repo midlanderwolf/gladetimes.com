@@ -2,6 +2,18 @@
 <html lang="en-GB">
 <head>
 <meta charset="utf-8">
+<script>
+(function () {
+    try {
+        var a = localStorage.getItem("map-style");
+        var m = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+        var style = (a === "light" || a === "dark" || a === "satellite" || a === "backup") ? a : (m ? "dark" : "light");
+        if (style === "dark" || style === "backup" || (style === "satellite" && m)) {
+            document.documentElement.classList.add("dark-mode");
+        }
+    } catch (e) {}
+})();
+</script>
 <title>{% block title %}{{ object }} – gladetimes.com{% endblock %}</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#ffff9e" media="(prefers-color-scheme: light)">
@@ -99,15 +111,6 @@ if (location.hostname === 'bustimes.org') {
 
 </head>
 <body class="{% block bodyclass %}wide{% endblock %} no-ads">
-<script>
-(function () {
-    var a = localStorage && localStorage["map-style"];
-    var m = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
-    if (m && (!a || a.endsWith("_satellite")) || a && a.endsWith("_dark")) {
-        document.body.classList.add("dark-mode")
-    }
-})();
-</script>
 <a href="#content" class="skip">Skip to main content</a>
 {% block header %}
 <header class="site-header">

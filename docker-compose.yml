@@ -103,8 +103,10 @@ services:
     # polylines in distribute_vehicle_locations.
     command:
       - redis-server
-      - --maxmemory=12gb
-      - --maxmemory-policy=allkeys-lru
+      - --maxmemory
+      - 12gb
+      - --maxmemory-policy
+      - allkeys-lru
 
 volumes:
   venv:

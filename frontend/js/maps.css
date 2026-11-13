@@ -194,7 +194,7 @@ body .maplibregl-popup-close-button {
   /* float: right; */
 }
 
-body.dark-mode .maplibregl-ctrl-group {
+.dark-mode .maplibregl-ctrl-group {
   background: var(--background-color);
   color: var(--text-color);
   box-shadow: 0 0 0 2px #fff5;
