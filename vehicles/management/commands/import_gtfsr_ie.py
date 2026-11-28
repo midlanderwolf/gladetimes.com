@@ -118,8 +118,16 @@ class Command(ImportLiveVehiclesCommand):
 
     def get_journey(self, item, vehicle):
         # GTFS spec for working out datetimes:
+        start_date = item.vehicle.trip.start_date
+        if not start_date:
+            # some entries in the feed omit start_date - fall back to the
+            # vehicle's report time (in the feed's local timezone) instead
+            # of crashing
+            start_date = datetime.fromtimestamp(
+                item.vehicle.timestamp, self.tzinfo
+            ).strftime("%Y%m%d")
         start_date = datetime.strptime(
-            f"{item.vehicle.trip.start_date} 12:00:00",
+            f"{start_date} 12:00:00",
             "%Y%m%d %H:%M:%S",
         )
         start_time = parse_duration(item.vehicle.trip.start_time)
@@ -193,7 +201,7 @@ class Command(ImportLiveVehiclesCommand):
             journey.service = service
 
         if trip:
-            if not journey.service:
+            if not journey.service and trip.route_id:
                 journey.service = trip.route.service
             journey.trip = trip
 
