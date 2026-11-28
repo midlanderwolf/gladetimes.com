@@ -904,24 +904,45 @@ class Command(ImportLiveVehiclesCommand):
         if self.last_modified:
             headers["if-modified-since"] = http_date(self.last_modified.timestamp())
 
-        response = self.session.get(self.source.url, headers=headers, timeout=35)
-        self.fetched_at = timezone.now()
+        try:
+            response = self.session.get(self.source.url, headers=headers, timeout=35)
+            self.fetched_at = timezone.now()
 
-        self.not_modified = response.status_code == HTTPStatus.NOT_MODIFIED
-        if self.not_modified:
+            self.not_modified = response.status_code == HTTPStatus.NOT_MODIFIED
+            if self.not_modified:
+                return
+
+            response.raise_for_status()
+
+            items = self.parse_response(response)
+            if items is not None:
+                # when this archive was published - a steadier guide to when
+                # to poll next than the ResponseTimestamp inside it, which
+                # lags it by a variable amount depending on which cycle the
+                # archiver caught
+                if last_modified := parse_http_date_safe(
+                    response.headers.get("last-modified", "")
+                ):
+                    self.last_modified = datetime.fromtimestamp(last_modified, UTC)
+                return items
+        except requests.exceptions.RequestException:
+            logger.exception("bulk_archive request failed, trying backup_url")
+
+        # the bulk archive download is erroring or timing out -
+        # fall back to the realtime datafeed API, if one is configured
+        backup_url = (self.source.settings or {}).get("backup_url")
+        if not backup_url:
             return
 
+        self.not_modified = False
+        response = self.session.get(backup_url, timeout=35)
+        self.fetched_at = timezone.now()
         response.raise_for_status()
 
-        # when this archive was published - a steadier guide to when to poll
-        # next than the ResponseTimestamp inside it, which lags it by a
-        # variable amount depending on which cycle the archiver caught
-        if last_modified := parse_http_date_safe(
-            response.headers.get("last-modified", "")
-        ):
-            self.last_modified = datetime.fromtimestamp(last_modified, UTC)
+        return self.parse_response(response)
 
-        if response.headers["content-type"] == "application/zip":
+    def parse_response(self, response):
+        if response.headers.get("content-type") == "application/zip":
             with (
                 sentry_sdk.start_span(name="unzip"),
                 zipfile.ZipFile(io.BytesIO(response.content)) as archive,
@@ -975,6 +996,15 @@ class Command(ImportLiveVehiclesCommand):
             items = [
                 _elem_to_dict(a) for a in delivery.findall(f"{{{ns}}}VehicleActivity")
             ]
+
+        # Skills Motor Coaches (SKIL) has its own dedicated live tracker
+        # (import_skills) - letting BODS AVL process it too would mean two
+        # sources fighting over the same vehicles/journeys
+        items = [
+            item
+            for item in items
+            if item["MonitoredVehicleJourney"]["OperatorRef"] != "SKIL"
+        ]
 
         return items
 
