@@ -1,5 +1,6 @@
 import functools
 import json
+import re
 import zipfile
 from datetime import datetime, timedelta
 
@@ -118,7 +119,9 @@ def log_vehicle_journey(
     trip_id: int | None = None,
 ):
     operator_ref = data.get("OperatorRef")
-    if operator_ref == "SWB":  # Stagecoach
+    if operator_ref in ("SWB", "SCLK"):  # Stagecoach / Scottish Citylink -
+        # already tracked via their own dedicated importers, so there's no
+        # need to also create Vehicle/VehicleCode records from this feed
         return
 
     if not time:
@@ -128,11 +131,16 @@ def log_vehicle_journey(
 
     vehicle = data["VehicleRef"]
 
+    if ":" in vehicle:
+        vehicle = vehicle.split(":")[-1]
+
     if operator_ref:
         vehicle = vehicle.removeprefix(f"{operator_ref}-")
 
-    for prefix in ("WCM", "SHU", "MCG_Fleet", "112", "SCLK"):
+    for prefix in ("WCM", "SHU", "112", "SCLK"):
         vehicle = vehicle.removeprefix(f"{prefix}-")
+    # e.g. McGill's "G_3353" -> "3353", to match the existing fleet's bare numbers
+    vehicle = re.sub(r"^[A-Za-z]_(?=\d+$)", "", vehicle)
 
     if not vehicle or vehicle == "-":
         return
@@ -155,7 +163,9 @@ def log_vehicle_journey(
         scheme=source_name, code=vehicle_code_code
     ).first()
 
-    data_source, _ = DataSource.objects.get_or_create({"url": url}, name=source_name)
+    data_source = DataSource.objects.filter(name=source_name).order_by("id").first()
+    if not data_source:
+        data_source = DataSource.objects.create(name=source_name, url=url)
 
     if vehicle_code:
         vehicle = vehicle_code.vehicle

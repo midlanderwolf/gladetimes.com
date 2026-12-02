@@ -5,7 +5,7 @@ import datetime
 from django.db.models import Q
 from django.utils import timezone
 
-from busstops.models import Service, SIRISource, StopPoint
+from busstops.models import Operator, Service, SIRISource, StopPoint
 from bustimes.models import Route, Trip
 from bustimes.utils import get_stop_times
 from vehicles import rtpi
@@ -17,8 +17,15 @@ from .sources import (
     SiriSmDepartures,
     TflDepartures,
     TimetableDepartures,
+    TransportApiDepartures,
     get_departure_order,
 )
+
+# operators with no AVL/SIRISource feed of their own, whose live departure
+# times come from TransportAPI's per-stop departure board instead
+TRANSPORTAPI_OPERATORS = {
+    "NEXT",  # Nottingham Express Transit trams
+}
 
 
 def services_match(a, b):
@@ -266,6 +273,10 @@ def get_departures(stop, services, when) -> dict:
 
             if source:
                 live_rows = SiriSmDepartures(source, stop, services).get_departures()
+            elif Operator.objects.filter(
+                noc__in=TRANSPORTAPI_OPERATORS, service__in=services
+            ).exists():
+                live_rows = TransportApiDepartures(stop, services).get_departures()
 
             if live_rows:
                 blend(departures, live_rows)

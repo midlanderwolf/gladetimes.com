@@ -407,9 +407,15 @@ class SiriSmDepartures(RemoteDepartures):
         departure_status = call.get("DepartureStatus")
         arrival_status = call.get("ArrivalStatus")
 
-        line_name = journey.get("LineName") or journey.get("LineRef")
-        destination = journey.get("DestinationName") or journey.get(
-            "DestinationDisplay"
+        line_name = (
+            journey.get("LineName")
+            or journey.get("LineRef")
+            or journey.get("PublishedLineName")
+        )
+        destination = (
+            journey.get("DestinationName")
+            or journey.get("DestinationDisplay")
+            or journey.get("DirectionName")
         )
 
         service = self.get_service(line_name)
@@ -466,4 +472,29 @@ class SiriSmDepartures(RemoteDepartures):
         headers = {"Content-Type": "application/xml"}
         return requests.post(
             self.source.url, data=request_xml, headers=headers, timeout=5
+        )
+
+
+class TransportApiDepartures(SiriSmDepartures):
+    """Live departures for operators with no AVL/SIRI feed of their own,
+    via TransportAPI's "NextBuses" SIRI-SM endpoint. Same account
+    credentials as settings.TRANSPORTAPI - no SIRISource row needed.
+    """
+
+    def __init__(self, stop, services):
+        RemoteDepartures.__init__(self, stop, services)
+
+    def get_poorly_key(self):
+        return f"TransportApiDepartures:{self.stop.pk}"
+
+    def get_response(self):
+        return requests.get(
+            "https://transportapi.com/nextbuses",
+            params={
+                "atcocode": self.stop.atco_code,
+                "requestor_ref": settings.TRANSPORTAPI["app_id"],
+                "maximum_stop_visits": 20,
+            },
+            auth=(settings.TRANSPORTAPI["app_id"], settings.TRANSPORTAPI["app_key"]),
+            timeout=5,
         )

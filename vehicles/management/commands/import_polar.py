@@ -1,8 +1,7 @@
 from django.contrib.gis.geos import Point
 from django.db.models import Q
 
-from busstops.models import Service, Operator, StopPoint
-from bustimes.models import Route
+from busstops.models import Service, Operator
 
 from ...models import VehicleJourney, VehicleLocation
 from ..import_live_vehicles import ImportLiveVehiclesCommand
@@ -113,14 +112,6 @@ class Command(ImportLiveVehiclesCommand):
         except Service.DoesNotExist:
             pass
 
-        if journey.service:
-            route = Route.objects.filter(service=journey.service).first()
-            if route:
-                if direction == "outbound":
-                    journey.destination = "Starr Gate"
-                else:
-                    journey.destination = "Fleetwood Ferry"
-
         return journey
 
     def create_vehicle_location(self, item):
@@ -135,78 +126,5 @@ class Command(ImportLiveVehiclesCommand):
         return wait
 
     def guess_trips(self):
-        if self.source_name == "BLAC:Tram":
-            self.guess_blac_tram_trips()
-        else:
-            guess_command = GuessTripsCommand()
-            guess_command.handle(source=self.source_name, limit=500)
-
-    def guess_blac_tram_trips(self, limit=500):
-        """Blackpool trams run a single linear corridor between Starr Gate
-        and Fleetwood Ferry, so the generic guesser (which picks a
-        destination by fuzzy name search, and the nearest stop out of
-        every stop in the database) is both unnecessary and unreliable
-        here. get_journey() above already pins journey.destination to the
-        correct terminus by direction, so that can be looked up exactly;
-        and restricting candidate stops to ones actually on the tram route
-        means "nearest stop" reflects progress along the line, rather than
-        some unrelated bus stop that happens to be physically closer.
-        """
         guess_command = GuessTripsCommand()
-
-        journeys = VehicleJourney.objects.filter(
-            trip__isnull=True,
-            service__isnull=False,
-            source__name=self.source_name,
-        ).order_by("-datetime")[:limit]
-
-        tram_stops = None
-        destination_refs = {}
-
-        for journey in journeys:
-            if tram_stops is None:
-                tram_stops = list(
-                    StopPoint.objects.filter(
-                        stoptime__trip__route__service=journey.service,
-                        naptan_code__isnull=False,
-                        latlong__isnull=False,
-                    ).distinct()
-                )
-                if not tram_stops:
-                    return
-
-            location_data = guess_command.get_journey_locations(journey)
-            points = [
-                Point(*loc["coordinates"], srid=4326)
-                for loc in location_data
-                if loc.get("coordinates")
-            ]
-            if not points:
-                continue
-
-            centre = Point(
-                sum(p.x for p in points) / len(points),
-                sum(p.y for p in points) / len(points),
-                srid=4326,
-            )
-            nearest_stop = min(
-                tram_stops, key=lambda stop: stop.latlong.distance(centre)
-            )
-
-            if journey.destination not in destination_refs:
-                terminus = StopPoint.objects.filter(
-                    common_name=journey.destination
-                ).first()
-                destination_refs[journey.destination] = (
-                    terminus.atco_code if terminus else ""
-                )
-
-            trip = journey.get_trip(
-                datetime=journey.datetime,
-                approximate_datetime=True,
-                next_stop=nearest_stop.naptan_code,
-                destination_ref=destination_refs[journey.destination],
-            )
-            if trip:
-                journey.trip = trip
-                journey.save(update_fields=["trip"])
+        guess_command.handle(source=self.source_name, limit=500)

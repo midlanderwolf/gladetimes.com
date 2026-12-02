@@ -1512,6 +1512,8 @@ def overland(request, uuid=None):
         course = item["properties"].get("course")
 
         parts = device_id.split(":")
+        if len(parts) < 5:
+            parts = parts + [""] * (5 - len(parts))
         operator, vehicle, line_name, journey_ref, destination = parts[:5]
         vehicle_unique_id = parts[5] if len(parts) > 5 else None
         lon, lat = item["geometry"]["coordinates"]

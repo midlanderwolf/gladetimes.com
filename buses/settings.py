@@ -72,6 +72,7 @@ INSTALLED_APPS = [
     "django.contrib.sitemaps",
     "django.contrib.humanize",
     "bustimes",
+    "departures",
     "disruptions",
     "fares",
     "vehicles",
@@ -415,6 +416,11 @@ if not TEST:  # pragma: nocover
 TFL = {  # London
     "app_id": os.environ.get("TFL_APP_ID"),
     "app_key": os.environ.get("TFL_APP_KEY"),
+}
+
+TRANSPORTAPI = {  # e.g. Nottingham Express Transit trams
+    "app_id": os.environ.get("TRANSPORTAPI_APP_ID"),
+    "app_key": os.environ.get("TRANSPORTAPI_APP_KEY"),
 }
 
 NTA_API_KEY = os.environ.get("NTA_API_KEY")  # Ireland

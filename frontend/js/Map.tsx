@@ -242,7 +242,7 @@ export default function BusTimesMap(
     light: "https://stargate.bonnie.me.uk/styles/glade-light/style.json?key=PEHPEzyh1ICpbllOIt4v67hfWA4d6BY4",
     dark: "https://stargate.bonnie.me.uk/styles/glade-dark/style.json?key=PEHPEzyh1ICpbllOIt4v67hfWA4d6BY4",
     satellite: "https://stargate.bonnie.me.uk/styles/esri/style.json?key=PEHPEzyh1ICpbllOIt4v67hfWA4d6BY4",
-    backup: "https://stargate.bonnie.me.uk/styles/alidade_smooth_dark.json?key=PEHPEzyh1ICpbllOIt4v67hfWA4d6BY4",
+    backup: "https://tiles.stadiamaps.com/styles/alidade_smooth_dark.json?key=PEHPEzyh1ICpbllOIt4v67hfWA4d6BY4",
   };
   const mapStyleURL = fluffynetUrls[mapStyle];
 

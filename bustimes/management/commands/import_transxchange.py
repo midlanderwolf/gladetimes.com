@@ -815,6 +815,8 @@ class Command(BaseCommand):
 
         self.source.save(update_fields=["datetime"])
 
+        self.source.save_to_archive(archive_path)
+
         self.finish_task()
 
     def merge_split_trips(self, service_id):
