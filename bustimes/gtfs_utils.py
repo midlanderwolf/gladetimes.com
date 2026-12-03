@@ -286,6 +286,10 @@ def get_arrival_and_departure(arrival, departure, is_last: bool):
     differs from the departure time, and don't store a departure time for a
     trip's last stop, since it doesn't depart from there.
     """
+    if pd.isna(arrival):
+        arrival = None
+    if pd.isna(departure):
+        departure = None
     if arrival == departure:
         arrival = None
     if is_last and arrival is None:
@@ -304,7 +308,125 @@ def get_str(row, attr: str, default=""):
 
 
 def get_seconds(time) -> int | None:
-    return int(parse_duration(time).total_seconds()) if time is not None else None
+    return int(parse_duration(time).total_seconds()) if pd.notna(time) else None
+
+
+def seconds_to_gtfs_time(seconds: int) -> str:
+    hours, remainder = divmod(seconds, 3600)
+    minutes, seconds = divmod(remainder, 60)
+    return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
+
+
+def expand_frequencies(
+    feed: gtfs_kit.feed.Feed,
+    trips: dict,
+    existing_trips: dict,
+    stop_times_df: pd.DataFrame,
+) -> pd.DataFrame:
+    """Replace each headway-based "template" trip referenced in
+    frequencies.txt with one Trip per departure between its start_time and
+    end_time, each with its own (shifted) stop times.
+    """
+    if feed.frequencies is None or feed.frequencies.empty:
+        return stop_times_df
+
+    new_rows = []
+    template_trip_ids = set()
+
+    for trip_id, freqs in feed.frequencies.groupby("trip_id"):
+        template = trips.get(trip_id)
+        if template is None:
+            continue
+        template_trip_ids.add(trip_id)
+
+        template_stop_times = stop_times_df[
+            stop_times_df.trip_id == trip_id
+        ].sort_values("stop_sequence")
+        times = [
+            (
+                row.stop_id,
+                row.stop_sequence,
+                get_seconds(row.arrival_time),
+                get_seconds(row.departure_time),
+                row.pickup_type,
+                row.drop_off_type,
+                row.timepoint,
+            )
+            for row in template_stop_times.itertuples()
+        ]
+        first_departure = next(
+            (
+                departure
+                for _, _, _, departure, _, _, _ in times
+                if departure is not None
+            ),
+            None,
+        )
+        if first_departure is None:
+            continue
+
+        n = 0
+        for freq in freqs.itertuples():
+            start_seconds = get_seconds(freq.start_time)
+            end_seconds = get_seconds(freq.end_time)
+            headway_secs = int(freq.headway_secs)
+            departure_time = start_seconds
+            while departure_time < end_seconds:
+                offset = departure_time - first_departure
+                new_trip_id = f"{trip_id}:{n}"
+
+                new_trip = Trip(
+                    route=template.route,
+                    calendar=template.calendar,
+                    inbound=template.inbound,
+                    ticket_machine_code=new_trip_id,
+                    vehicle_journey_code=new_trip_id,
+                    block=template.block,
+                    operator=template.operator,
+                    headsign=template.headsign,
+                )
+                existing_trip_key = (template.operator_id, new_trip_id)
+                if existing_trip_key in existing_trips:
+                    new_trip.id = existing_trips[existing_trip_key].id
+                trips[new_trip_id] = new_trip
+
+                for (
+                    stop_id,
+                    stop_sequence,
+                    arrival,
+                    departure,
+                    pickup_type,
+                    drop_off_type,
+                    timepoint,
+                ) in times:
+                    new_rows.append(
+                        {
+                            "trip_id": new_trip_id,
+                            "stop_id": stop_id,
+                            "stop_sequence": stop_sequence,
+                            "arrival_time": seconds_to_gtfs_time(arrival + offset)
+                            if arrival is not None
+                            else pd.NA,
+                            "departure_time": seconds_to_gtfs_time(departure + offset)
+                            if departure is not None
+                            else pd.NA,
+                            "pickup_type": pickup_type,
+                            "drop_off_type": drop_off_type,
+                            "timepoint": timepoint,
+                        }
+                    )
+
+                n += 1
+                departure_time = start_seconds + n * headway_secs
+
+        del trips[trip_id]
+
+    stop_times_df = stop_times_df[~stop_times_df.trip_id.isin(template_trip_ids)]
+    if new_rows:
+        stop_times_df = pd.concat(
+            [stop_times_df, pd.DataFrame(new_rows)], ignore_index=True
+        )
+    return stop_times_df
 
 
 def set_stop_time_defaults(feed: gtfs_kit.feed.Feed) -> None:

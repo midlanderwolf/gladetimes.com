@@ -16,6 +16,7 @@ from ...gtfs_feeds import FEEDS
 from ...gtfs_utils import (
     MODES,
     do_route_links,
+    expand_frequencies,
     finish_gtfs_import,
     get_arrival_and_departure,
     get_calendars,
@@ -170,11 +171,12 @@ class Command(BaseCommand):
                 operator = next(iter(operators.values()))
             route_operators[row.route_id] = operator
 
-            services_key = (operator.pk, row.route_short_name)
+            line_name = get_str(row, "route_short_name")
+            services_key = (operator.pk, line_name)
             if services_key in existing_services:
                 service = existing_services[services_key]
             else:
-                service = Service(line_name=row.route_short_name)
+                service = Service(line_name=line_name)
                 existing_services[services_key] = service
 
             if row.route_id in existing_routes:
@@ -184,7 +186,7 @@ class Command(BaseCommand):
             route.timezone = timezone
             route.source = source
             route.service = service
-            route.line_name = row.route_short_name
+            route.line_name = line_name
             service.source = source
             service.description = route.description = get_str(
                 row, "route_long_name"
@@ -241,12 +243,15 @@ class Command(BaseCommand):
                 # reuse existing trip id
                 trip.id = existing_trips[existing_trip_key].id
             trips[trip.vehicle_journey_code] = trip
-        del existing_trips
 
         stop_times_df = feed.stop_times.copy()
         # trim leading " " from times
         stop_times_df["arrival_time"] = stop_times_df.arrival_time.str.lstrip()
         stop_times_df["departure_time"] = stop_times_df.departure_time.str.lstrip()
+
+        stop_times_df = expand_frequencies(feed, trips, existing_trips, stop_times_df)
+        del existing_trips
+
         sorted_stop_times, first_stop_times, last_stop_times = (
             get_first_and_last_stop_times(stop_times_df)
         )

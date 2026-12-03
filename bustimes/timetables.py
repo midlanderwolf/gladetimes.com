@@ -21,9 +21,6 @@ differ = Differ(charjunk=lambda _: True)
 
 
 def compare_trips(rows, positions, trip_indices, a, b):
-    a_time = None
-    b_time = None
-
     a_top = positions[a.top]
     a_bottom = positions[a.bottom]
     b_top = positions[b.top]
@@ -33,10 +30,13 @@ def compare_trips(rows, positions, trip_indices, a, b):
     b_index = trip_indices[id(b)]
 
     for row in rows[max(a_top, b_top) : min(a_bottom, b_bottom) + 1]:
-        if row.times[a_index] and row.times[b_index]:
-            a_time = row.times[a_index].departure_or_arrival()
-            b_time = row.times[b_index].departure_or_arrival()
-            return (a_time - b_time).total_seconds()
+        a_cell = row.times[a_index]
+        b_cell = row.times[b_index]
+        if a_cell and b_cell:
+            a_time = a_cell.departure_or_arrival()
+            b_time = b_cell.departure_or_arrival()
+            if a_time is not None and b_time is not None:
+                return (a_time - b_time).total_seconds()
 
     if a_top > b_bottom:  # b is above a
         a_time = a.start
@@ -769,11 +769,11 @@ class Grouping:
             mask = 0
             times = []
             for y, row in enumerate(rows):
-                if cell := row.times[i]:
+                cell = row.times[i]
+                time = cell.departure_or_arrival() if cell else None
+                if time is not None:
                     mask |= 1 << y
-                    times.append(cell.departure_or_arrival())
-                else:
-                    times.append(None)
+                times.append(time)
             masks.append(mask)
             columns.append(times)
 

@@ -446,8 +446,19 @@ class SiriSmDepartures(RemoteDepartures):
         except (KeyError, TypeError):
             return
         if type(data) is list:
-            return [self.get_row(item) for item in data]
-        return [self.get_row(data)]
+            rows = [self.get_row(item) for item in data]
+        else:
+            rows = [self.get_row(data)]
+
+        if self.source.name == "SPT":
+            # SPT's SIRI-SM feed includes guessed/unreliable Scottish Citylink
+            # (SCLK) departures that duplicate the ones from Citylink's own
+            # dedicated tracker (import_citylink.py), so ignore them here
+            rows = [
+                row for row in rows if row["data"].get("OperatorRef") != "SCLK"
+            ]
+
+        return rows
 
     def get_response(self):
         now = datetime.datetime.now(datetime.UTC).replace(tzinfo=None).isoformat()
