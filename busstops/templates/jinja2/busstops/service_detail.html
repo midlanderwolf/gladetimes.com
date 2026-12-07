@@ -90,7 +90,7 @@
         {% endif %}
     {% endfor %}
     {% if object.line_brand %}
-        <strong class="name{% if object.colour_id %} colour colour-{{ object.colour_id }}{% endif %}">{{ object.line_brand }}</strong>
+        <strong class="name{% if object.colour_id %} colour colour-{{ object.colour_id }}{% endif %}">{{ halves(object.line_brand) }}</strong>
     {% endif %}
     </span>
     <span class="description">{{ object.description }}{% if situations %}<span class="disruption-badge">Disruption</span>{% endif %}</span>
