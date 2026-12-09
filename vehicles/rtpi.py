@@ -3,7 +3,7 @@
 import datetime
 import logging
 import math
-from collections import Counter, OrderedDict
+from collections import Counter, OrderedDict, defaultdict
 from itertools import pairwise
 
 import numpy as np
@@ -197,7 +197,10 @@ def get_stop_times(trip_id, date, modified_at=None):
     entry = _stop_times_cache.get(trip_id)
     if (
         entry
-        and entry[0][1] == date
+        # a cache entry made with date=None (by prefetch_stop_times(), for
+        # an unsplit trip) is date-independent, so it's valid for any date -
+        # only a split trip's stop times actually depend on the date
+        and entry[0][1] in (None, date)
         and (modified_at is UNKNOWN or entry[0][0] == modified_at)
     ):
         _stop_times_cache.move_to_end(trip_id)
@@ -223,6 +226,64 @@ def get_stop_times(trip_id, date, modified_at=None):
             _stop_times_cache.popitem(last=False)
 
     return trip, stop_times, pairs
+
+
+def prefetch_stop_times(trips):
+    """Batch-warm the stop times cache for `trips` (each with route__service
+    select_related, e.g. from a bulk Trip.objects.filter(...).select_related(
+    "route__service") query), instead of letting add_progress_and_delay()
+    fetch each one individually (2 queries per trip) inside a per-vehicle
+    loop - which doesn't scale once hundreds of vehicles start a new trip in
+    the same update cycle.
+
+    Only correct for trips that aren't split into parts (see Trip.get_parts)
+    - as with get_stop_times(), only a split trip's stop times actually
+    depend on the date, so this always caches with date=None.
+    """
+    uncached = [
+        trip
+        for trip in trips
+        if not (
+            (entry := _stop_times_cache.get(trip.id))
+            and entry[0] == ((trip.route and trip.route.service.modified_at), None)
+        )
+    ]
+    if not uncached:
+        return
+
+    stop_times_by_trip = defaultdict(list)
+    stop_field = StopTime._meta.get_field("stop")
+    stop_times = (
+        StopTime.objects.filter(trip__in=uncached)
+        .filter(stop__latlong__isnull=False)
+        .select_related("stop")
+        .only("trip_id", "arrival", "departure", "pick_up", "stop__latlong")
+        .order_by("trip__start", "id")
+    )
+    for stop_time in stop_times:
+        stop_times_by_trip[stop_time.trip_id].append(stop_time)
+        stop_field.delete_cached_value(stop_time)  # save a bit of memory
+
+    for trip in uncached:
+        trip_stop_times = stop_times_by_trip.get(trip.id)
+        if not trip_stop_times:
+            continue
+        modified_at = trip.route and trip.route.service.modified_at
+        route_links = get_route_links(
+            trip.route and trip.route.service_id,
+            pair_keys(trip_stop_times),
+            modified_at,
+        )
+        pairs = Pairs(trip_stop_times, route_links)
+        _stop_times_cache[trip.id] = (
+            (modified_at, None),
+            trip,
+            trip_stop_times,
+            pairs,
+        )
+        _stop_times_cache.move_to_end(trip.id)
+        if len(_stop_times_cache) > STOP_TIMES_CACHE_MAXSIZE:
+            _stop_times_cache.popitem(last=False)
 
 
 class Progress:

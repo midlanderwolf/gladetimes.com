@@ -20,16 +20,28 @@ GRADIENT_STOP_RE = re.compile(r"(#[0-9a-fA-F]{3,8})\s*(\d+(?:\.\d+)?)%")
 # (up to 9-char hex tokens + a space, and max_length=255 on the field)
 MAX_COLOUR_TOKENS = 25
 
+# Irish vehicle registration county codes (used to recognise a current-
+# style Irish reg, e.g. "08-D-15219", in normalize_registration())
+IRISH_COUNTY_CODES = {
+    "C", "CE", "CN", "CW", "D", "DL", "G", "KE", "KK", "KY", "L", "LD",
+    "LH", "LM", "LS", "MH", "MN", "MO", "OY", "RN", "SO", "T", "W", "WH",
+    "WX", "WW",
+}
+
 OPERATOR_REMAP = {
-    "ie-978": "ie-1",
-    "ie-1": "ie-2",
-    "ie-01": "ie-2",
-    "ie-7778008": "ie-WFRD",
-    "ie-7778306": "ie-03C",
+    "ie-978": "ie-7778019", # Dublin Bus
+    "ie-01": "ie-7778020", # Bus Eireann
+    "ie-1178": "ie-7778108", # Dublin Express
+    "ie-135": "ie-7778066", # Swords Express
+    "ie-7778306": "ie-7778006", # Go Ahead Ireland
     # Uno is "UNOE" on bustimes.org, but stored locally as "UNIB"
     "UNOE": "UNIB",
     "LEMN": "LEMB",
 }
+
+# the reverse of OPERATOR_REMAP - local NOC -> bustimes.org API NOC - so
+# resolve_operator() also works when called with the local NOC directly
+REVERSE_OPERATOR_REMAP = {local: api for api, local in OPERATOR_REMAP.items()}
 
 # "stagecoach" as the noc argument runs the import for all of these in one go
 STAGECOACH_NOCS = [
@@ -139,6 +151,21 @@ def normalize_registration(reg, tmsb_format=False):
     # TMSB format: RX20-RJV-201 -> RX20_RJV_201
     if tmsb_format:
         return re.sub(r"[\s-]+", "_", reg_str)
+
+    # Irish current-style registration, e.g. "08-D-15219", "222-WH-808":
+    # a 2 or 3-digit year prefix (3 digits for the post-2013 half-year
+    # scheme, e.g. "222" == 2022, second half), a 1-2 letter county code,
+    # then a sequence number of up to 6 digits. Checked - and kept
+    # hyphenated, as it's conventionally written - before the UK
+    # dateless-reg-with-stuck-on-fleet-number check below, which would
+    # otherwise mistake the county code and sequence number for a
+    # dateless reg with a trailing fleet number stuck on and discard the
+    # sequence number (e.g. turning "08-D-15219" into just "08D").
+    # Gated on real Irish county codes so it can't misfire on an actual
+    # UK dateless-reg-with-stuck-on-fleet-number case like "94_A_123".
+    match = re.fullmatch(r"(\d{2,3})[\s_-]([A-Z]{1,2})[\s_-](\d{1,6})", reg_str)
+    if match and match.group(2) in IRISH_COUNTY_CODES:
+        return f"{match.group(1)}-{match.group(2)}-{match.group(3)}"
 
     # older "dateless" format registration, e.g. "413 DCD", "413DCD" (3
     # letters), or an older/vintage-style dateless reg with only 1-2
@@ -426,9 +453,13 @@ def find_existing_vehicle(
 
 
 def resolve_operator(noc):
-    """Look up an Operator by NOC, falling back to OPERATOR_REMAP."""
+    """Look up an Operator by NOC, falling back to OPERATOR_REMAP. Accepts
+    either the bustimes.org API's NOC or the local NOC for an operator
+    whose codes differ between the two (OPERATOR_REMAP's keys and values,
+    respectively), and always returns the API's NOC as the second value."""
     try:
-        return Operator.objects.get(noc__iexact=noc), noc
+        operator = Operator.objects.get(noc__iexact=noc)
+        return operator, REVERSE_OPERATOR_REMAP.get(noc, noc)
     except Operator.DoesNotExist:
         if noc in OPERATOR_REMAP:
             remapped_noc = OPERATOR_REMAP[noc]

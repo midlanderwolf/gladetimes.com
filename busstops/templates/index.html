@@ -48,15 +48,15 @@
 {% cache 600 "index_regions" %}
 <h3>Regions</h3>
 
-<ul class="regions">
+<ul class="regions long">
     {% for region in regions %}
     <li><a href="{{ region.get_absolute_url }}">{{ region.name }}</a></li>
     {% endfor %}
 </ul>
 
-<h3>Operators</h3>
+<h3>Operators without regions</h3>
 
-<ul class="regions">
+<ul class="regions long">
     {% for operator in operators_without_a_region %}
     <li><a href="{{ operator.get_absolute_url }}">{{ operator }}</a></li>
     {% endfor %}

@@ -104,6 +104,20 @@ class Command(ImportLiveVehiclesCommand):
         ).select_related(*self.trip_select_related)
         self.trips = {getattr(trip, self.trip_id_field): trip for trip in trips}
 
+        # NOTE: rtpi.prefetch_stop_times() eager-warming was tried here but
+        # caused runaway CPU/memory (observed climbing to 80%+ CPU and 2GB+
+        # RSS within minutes of a cold start) and a complete freeze of NTA
+        # vehicle updates in production on 2026-12-08 - disabled pending
+        # investigation.
+
+        # the per-vehicle on-demand path (rtpi.add_progress_and_delay, via
+        # self.eager_progress in import_live_vehicles.py) turned out to be
+        # just as expensive against the ~1700-vehicle NTA fleet - disabling
+        # it too for now so vehicles keep updating, at the cost of not
+        # showing progress-along-route/delay for Irish vehicles until this
+        # is profiled properly
+        self.eager_progress = False
+
         return (
             changed_items,
             changed_journey_items,
@@ -201,8 +215,11 @@ class Command(ImportLiveVehiclesCommand):
             journey.service = service
 
         if trip:
-            if not journey.service and trip.route_id:
-                journey.service = trip.route.service
+            # trip.route_id can be set but trip.route None - the referenced
+            # route has since been deleted and this trip's row hasn't
+            # caught up yet
+            if not journey.service and trip.route_id and (route := trip.route):
+                journey.service = route.service
             journey.trip = trip
 
             journey.destination = trip.headsign or ""

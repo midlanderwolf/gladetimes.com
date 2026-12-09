@@ -2,7 +2,7 @@ import json
 import logging
 from collections import defaultdict, namedtuple
 from datetime import datetime, timedelta
-from time import sleep
+from time import monotonic, sleep
 
 import requests
 import sentry_sdk
@@ -28,6 +28,7 @@ from ..utils import VEHICLE_POSITIONS_CHANNEL, calculate_bearing, redis_client
 
 logger = logging.getLogger(__name__)
 fifteen_minutes = timedelta(minutes=15)
+VEHICLE_CACHE_SECONDS = 300
 twelve_hours = timedelta(hours=12)
 
 
@@ -106,6 +107,8 @@ class ImportLiveVehiclesCommand(BaseCommand):
         self.duplicate_vehicles = set()  # vehicles on 'two journeys at once'
         self.recent_positions = {}  # vehicle id or identity: hashes of last few coordinates
         self.max_datetime = None  # newest item timestamp in the current update
+        self.vehicle_cache = {}  # identity: (vehicle, monotonic() when fetched)
+        self.vehicle_cache_pruned_at = 0.0
 
     @staticmethod
     def get_datetime(item):
@@ -394,22 +397,62 @@ class ImportLiveVehiclesCommand(BaseCommand):
         VehicleJourney.objects.bulk_update(self.journeys_to_update, update_fields)
         self.journeys_to_update = []
 
-        VehicleJourney.objects.bulk_create(self.journeys_to_create.values())
+        journeys = list(self.journeys_to_create.values())
+        vehicles = list({v.id: v for v in self.vehicles_to_update}.values())
+
+        # a vehicle one of these belongs to can be deleted (e.g. merged
+        # away by another process) between being queued here and this
+        # flush - drop it from both lists up front (rather than letting
+        # bulk_create/bulk_update discover it mid-write) so one stale
+        # reference doesn't lose - or crash - this whole batch. A
+        # dropped vehicle's journey (and the vehicle's own update) is
+        # picked up again next cycle once import_gtfsr_ie re-resolves it
+        # against whatever vehicle the merge left behind.
+        vehicle_ids = {j.vehicle_id for j in journeys} | {v.id for v in vehicles}
+        if vehicle_ids:
+            existing_ids = set(
+                Vehicle.objects.filter(id__in=vehicle_ids).values_list(
+                    "id", flat=True
+                )
+            )
+            if len(existing_ids) < len(vehicle_ids):
+                journeys = [j for j in journeys if j.vehicle_id in existing_ids]
+                vehicles = [v for v in vehicles if v.id in existing_ids]
+
+        # likewise a journey's trip can be deleted in that same window -
+        # trip is nullable on VehicleJourney, so just drop the dangling
+        # reference rather than the whole journey
+        trip_ids = {j.trip_id for j in journeys if j.trip_id}
+        if trip_ids:
+            existing_trip_ids = set(
+                Trip.objects.filter(id__in=trip_ids).values_list("id", flat=True)
+            )
+            if len(existing_trip_ids) < len(trip_ids):
+                for journey in journeys:
+                    if journey.trip_id and journey.trip_id not in existing_trip_ids:
+                        journey.trip_id = None
+
+        if journeys:
+            try:
+                VehicleJourney.objects.bulk_create(journeys)
+            except IntegrityError:
+                # belt and braces - still possible in the narrow window
+                # between the existence check above and this write
+                logger.exception("error bulk creating journeys")
         self.journeys_to_create = {}
 
         # update vehicle records if necessary
-        if self.vehicles_to_update:
-            for v in self.vehicles_to_update:
+        if vehicles:
+            for v in vehicles:
                 v.latest_journey = v.latest_journey
 
             try:
                 Vehicle.objects.bulk_update(
-                    list({v.id: v for v in self.vehicles_to_update}.values()),
-                    ["latest_journey", "latest_journey_data"],
+                    vehicles, ["latest_journey", "latest_journey_data"]
                 )
             except IntegrityError:
                 logger.exception("error bulk updating vehicles")
-            self.vehicles_to_update = []
+        self.vehicles_to_update = []
 
         # update locations in Redis
 
@@ -555,23 +598,50 @@ class ImportLiveVehiclesCommand(BaseCommand):
         if not items:
             return
 
-        with sentry_sdk.start_span(name="get vehicle codes"):
-            vehicle_codes = (
-                VehicleCode.objects.filter(
-                    code__in=identities, scheme=self.vehicle_code_scheme
+        now = monotonic()
+        if now - self.vehicle_cache_pruned_at > VEHICLE_CACHE_SECONDS:
+            # prune - avoid growing unboundedly over a long-running process
+            self.vehicle_cache = {
+                identity: cached
+                for identity, cached in self.vehicle_cache.items()
+                if now - cached[1] < VEHICLE_CACHE_SECONDS
+            }
+            self.vehicle_cache_pruned_at = now
+
+        # reuse recently-seen vehicles rather than re-querying VehicleCode
+        # (a join onto Vehicle/VehicleJourney/Trip) for every vehicle on
+        # every single update cycle, most of which are the same vehicles
+        # as last time
+        vehicles_by_identity = {}
+        to_fetch = []
+        for identity in identities:
+            cached = self.vehicle_cache.get(identity)
+            if cached and now - cached[1] < VEHICLE_CACHE_SECONDS:
+                vehicles_by_identity[identity] = cached[0]
+            else:
+                to_fetch.append(identity)
+
+        if to_fetch:
+            with sentry_sdk.start_span(name="get vehicle codes"):
+                vehicle_codes = (
+                    VehicleCode.objects.filter(
+                        code__in=to_fetch, scheme=self.vehicle_code_scheme
+                    )
+                    .select_related("vehicle__latest_journey__trip")
+                    .defer("vehicle__latest_journey_data", "vehicle__data")
                 )
-                .select_related("vehicle__latest_journey__trip")
-                .defer("vehicle__latest_journey_data", "vehicle__data")
-            )
 
-            vehicles_by_identity = {code.code: code.vehicle for code in vehicle_codes}
+                for code in vehicle_codes:
+                    vehicles_by_identity[code.code] = code.vehicle
+                    self.vehicle_cache[code.code] = (code.vehicle, now)
 
+        vehicle_ids = [vehicle.id for vehicle in vehicles_by_identity.values()]
         vehicle_locations = redis_client.mget(
-            [f"vehicle{vc.vehicle_id}" for vc in vehicle_codes]
+            [f"vehicle{vehicle_id}" for vehicle_id in vehicle_ids]
         )
         vehicle_locations = {
-            vehicle_code.vehicle_id: json.loads(item)
-            for vehicle_code, item in zip(vehicle_codes, vehicle_locations)
+            vehicle_id: json.loads(item)
+            for vehicle_id, item in zip(vehicle_ids, vehicle_locations)
             if item
         }
 
@@ -593,6 +663,7 @@ class ImportLiveVehiclesCommand(BaseCommand):
                         defaults={"vehicle": vehicle},
                     )
                     vehicles_by_identity[vehicle_identity] = vehicle
+                    self.vehicle_cache[vehicle_identity] = (vehicle, now)
 
             keep_journey = False
             if not concurrent and vehicle_identity in self.journeys_ids_ids:

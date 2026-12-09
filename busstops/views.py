@@ -182,7 +182,15 @@ def index(request):
         }
 
     def regions():
-        return Region.objects.all()
+        return Region.objects.filter(
+            Exists(
+                Operator.objects.filter(
+                    Q(region=OuterRef("pk")) | Q(regions=OuterRef("pk")),
+                    service__current=True,
+                )
+            )
+            | Exists(Service.objects.filter(region=OuterRef("pk"), current=True))
+        )
 
     def operators_without_a_region():
         return Operator.objects.filter(
