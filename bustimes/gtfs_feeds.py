@@ -18,6 +18,10 @@ class GTFSFeed:
     alerts_url: str = ""
     stop_id_prefix: str = ""
     vehicle_code_scheme: str = ""  # defaults to source_name if blank
+    # name of a Django setting holding an API key to send as a request
+    # header (see api_key_header) when fetching vehicle_positions_url
+    api_key_setting: str = ""
+    api_key_header: str = ""
     multi_operator: bool = False  # import/track one Operator per agency in
     # agency.txt (keyed by agency_noc, or agency_id if blank), instead of a
     # single Operator keyed by `noc`
@@ -103,14 +107,6 @@ FEEDS = {
         alerts_url="https://mkuran.pl/gtfs/warsaw/alerts.pb",
         stop_id_prefix="ztm-",
     ),
-    "vitoria": GTFSFeed(
-        source_name="Vitoria-Gasteiz",
-        noc="VITORIA",
-        timezone="Europe/Madrid",
-        static_url="http://www.vitoria-gasteiz.org/we001/http/vgTransit/google_transit.zip",
-        stop_id_prefix="es-vg-",
-        overwrite_route_long_name=True,
-    ),
     # "hongkong": GTFSFeed(
     #     source_name="data.gov.hk",
     #     noc="HONGKONG",
@@ -126,7 +122,17 @@ FEEDS = {
     #     static_url="https://servicios.emtmadrid.es:8443/gtfs/transitemt.zip",
     #     vehicle_positions_url="",
     #     alerts_url="https://openapi.emtmadrid.es/v1/bus/servicealerts/proto",
-    #     stop_id_prefix="emtmadrid-",
+    #     stop_id_prefix="es-emt-",
+    # ),
+    # "rto": GTFSFeed(
+    #     source_name="Realtime Transport Operators",
+    #     noc="",  # not used - import_gtfsr_ie.py tracks several operators
+    #     timezone="Europe/Dublin",
+    #     vehicle_positions_url="https://api.nationaltransport.ie/gtfsr/v2/Vehicles",
+    #     vehicle_code_scheme="NTA",
+    #     api_key_setting="NTA_API_KEY",
+    #     api_key_header="x-api-key",
+    #     multi_operator=True,
     # ),
     "renfe": GTFSFeed(
         source_name="Renfe",

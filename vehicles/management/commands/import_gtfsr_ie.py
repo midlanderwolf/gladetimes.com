@@ -8,10 +8,13 @@ from google.protobuf import json_format
 from google.transit import gtfs_realtime_pb2
 
 from busstops.models import DataSource, Service
+from bustimes.gtfs_feeds import FEEDS
 from bustimes.models import Calendar, Trip
 
 from ...models import Vehicle, VehicleJourney, VehicleLocation
 from ..import_live_vehicles import ImportLiveVehiclesCommand
+
+feed = FEEDS["rto"]
 
 occupancies = {
     0: "Empty",
@@ -26,18 +29,19 @@ occupancies = {
 
 
 class Command(ImportLiveVehiclesCommand):
-    source_name = "Realtime Transport Operators"
-    vehicle_code_scheme = "NTA"
+    source_name = feed.source_name
+    vehicle_code_scheme = feed.vehicle_code_scheme
     trip_id_field = "ticket_machine_code"
     trip_select_related = ("route__service",)
     stop_id_prefix = ""  # to match how the GTFS stops were imported
 
     def do_source(self):
-        self.tzinfo = ZoneInfo("Europe/Dublin")
+        self.tzinfo = ZoneInfo(feed.timezone)
         self.source, _ = DataSource.objects.get_or_create(name=self.source_name)
-        self.url = "https://api.nationaltransport.ie/gtfsr/v2/Vehicles"
-        assert settings.NTA_API_KEY
-        self.session.headers.update({"x-api-key": settings.NTA_API_KEY})
+        self.url = feed.vehicle_positions_url
+        api_key = getattr(settings, feed.api_key_setting)
+        assert api_key
+        self.session.headers.update({feed.api_key_header: api_key})
         return self
 
     @staticmethod
