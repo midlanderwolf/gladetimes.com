@@ -39,4 +39,16 @@ urlpatterns = [
         name="register_confirm",
     ),
     path("users/<int:pk>/", views.user_detail, name="user_detail"),
+    path("discord/login/", views.discord_login, name="discord_login"),
+    path("discord/callback/", views.discord_callback, name="discord_callback"),
+    path(
+        "discord/setup-username/",
+        views.discord_setup_username,
+        name="discord_setup_username",
+    ),
+    path(
+        "discord/not-approved/",
+        views.discord_not_approved,
+        name="discord_not_approved",
+    ),
 ]

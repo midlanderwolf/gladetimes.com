@@ -35,6 +35,7 @@ class UserAdmin(admin.ModelAdmin):
         "id",
         "username",
         "email",
+        "discord_id",
         "last_login",
         "is_active",
         "score",
