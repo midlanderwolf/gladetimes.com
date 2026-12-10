@@ -1,0 +1,4 @@
+# One Discord user id per line. Lines starting with # are ignored.
+# Add the numeric Discord user id (not the username) of each account
+# that should be allowed to sign in with Discord.
+1238439672708075520
