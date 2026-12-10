@@ -54,6 +54,8 @@ class User(AbstractUser):
     )
     ip_address = models.GenericIPAddressField(blank=True, null=True)
     score = models.IntegerField(blank=True, null=True)
+    discord_id = models.CharField(max_length=32, unique=True, null=True, blank=True)
+    discord_username = models.CharField(max_length=100, blank=True)
     objects = CustomUserManager()
 
     USERNAME_FIELD = "email"  # this was a bad idea

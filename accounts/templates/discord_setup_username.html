@@ -1,0 +1,22 @@
+{% extends 'page.html' %}
+
+{% block title %}Choose a username – gladetimes.com{% endblock %}
+
+{% block canonical %}<meta name="robots" content="noindex,noarchive">{% endblock %}
+
+{% block bodyclass %}narrow{% endblock %}
+
+{% block breadcrumb %}{% endblock %}
+
+{% block content %}
+
+<h1>Choose a username</h1>
+
+<p>Your Discord account isn't linked to a gladetimes.com account yet. Pick a username to finish setting one up.</p>
+
+<form method="post">
+    {{ form.as_p }}
+    <input type="submit" value="Continue">
+</form>
+
+{% endblock content %}

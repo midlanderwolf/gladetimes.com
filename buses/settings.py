@@ -455,4 +455,12 @@ STADIA_MAPS_API_KEY = os.environ.get("STADIA_MAPS_API_KEY")
 TURNSTILE_SITEKEY = os.environ.get("TURNSTILE_SITEKEY", "0x4AAAAAAAFWiyCqdh2c-5sy")
 TURNSTILE_SECRET = os.environ.get("TURNSTILE_SECRET")
 
+# Discord OAuth sign-in, limited to an approved allowlist of Discord user ids
+DISCORD_CLIENT_ID = os.environ.get("DISCORD_CLIENT_ID", "")
+DISCORD_CLIENT_SECRET = os.environ.get("DISCORD_CLIENT_SECRET", "")
+APPROVED_DISCORD_IDS_FILE = Path(
+    os.environ.get("APPROVED_DISCORD_IDS_FILE")
+    or BASE_DIR / "config" / "approved_discord_ids.txt"
+)
+
 ABBREVIATE_HOURLY = True  # we override this in some tests, that's all

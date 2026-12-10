@@ -113,3 +113,17 @@ class UserPermissionsForm(Form):
 
 class DeleteForm(Form):
     confirm_delete = BooleanField(label="Please delete my account")
+
+
+class SetupUsernameForm(Form):
+    username = CharField(
+        label="Username",
+        validators=[UnicodeUsernameValidator()],
+        max_length=50,
+    )
+
+    def clean_username(self):
+        username = self.cleaned_data["username"]
+        if User.objects.filter(username__iexact=username).exists():
+            raise ValidationError("That username is taken")
+        return username
