@@ -21,6 +21,8 @@ x-app-environment: &app-environment
   - EMAIL_PORT
   - EMAIL_USE_TLS
   - EMAIL_USE_SSL
+  - DISCORD_CLIENT_ID
+  - DISCORD_CLIENT_SECRET
 
 x-app-volumes: &app-volumes
   - .:/app
