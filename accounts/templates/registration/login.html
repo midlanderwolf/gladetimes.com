@@ -23,7 +23,8 @@
 <ul class="horizontal">
     <li><a href="{% url 'register' %}?next={{ next }}">Create an account</a></li>
     <li><a href="{% url 'password_reset' %}?next={{ next }}">Lost password?</a></li>
-    <li><a href="{% url 'discord_login' %}">Log in with Discord</a></li>
 </ul>
+
+<p><a class="button" href="{% url 'discord_login' %}">Log in with Discord</a></p>
 
 {% endblock content %}
