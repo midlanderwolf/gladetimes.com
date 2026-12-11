@@ -3,6 +3,7 @@ from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import requests
+from django.conf import settings
 from django.core.cache import cache
 from django.utils.dateparse import parse_duration
 from google.protobuf import json_format
@@ -111,16 +112,45 @@ class Command(GTFSRCommand):
         self.source, _ = DataSource.objects.get_or_create(name=self.source_name)
         self.url = self.feed.vehicle_positions_url
         self.session.headers["User-Agent"] = "bustimes.org"
-        self.operator = Operator.objects.get(noc=self.feed.noc)
+        if self.feed.api_key_setting:
+            header = self.feed.api_key_header or "Authorization"
+            self.session.headers[header] = getattr(
+                settings, self.feed.api_key_setting
+            )
+        if self.feed.multi_operator:
+            # there's no single Operator for a multi_operator feed - each
+            # vehicle's operator is looked up (by route) in get_vehicle
+            self.operator = None
+            self.route_operators = {}
+        else:
+            # feeds with no static_url never run import_gtfs_feed (which
+            # would otherwise create this Operator from agency.txt), so
+            # create it here instead if it doesn't already exist
+            self.operator, _ = Operator.objects.get_or_create(
+                noc=self.feed.noc,
+                defaults={
+                    "name": self.feed.operator_name or self.feed.source_name,
+                    "region_id": self.feed.region or None,
+                },
+            )
         return self
+
+    def get_operator(self, route_id):
+        if route_id not in self.route_operators:
+            service = (
+                Service.objects.filter(route__code=route_id, source=self.source)
+                .prefetch_related("operator")
+                .first()
+            )
+            self.route_operators[route_id] = service and service.operator.first()
+        return self.route_operators[route_id]
 
     def get_items(self):
         # trip updates in a separate feed
         if self.feed.trip_updates_url and self.feed.trip_updates_url != self.url:
             try:
-                response = requests.get(
+                response = self.session.get(
                     self.feed.trip_updates_url,
-                    headers={"User-Agent": "bustimes.org"},
                     timeout=10,
                 )
                 response.raise_for_status()
@@ -159,12 +189,17 @@ class Command(GTFSRCommand):
 
     def get_vehicle(self, item):
         vehicle_code = item.vehicle.vehicle.id.strip()
+        operator = self.operator
+        if operator is None and item.vehicle.trip.route_id:
+            operator = self.get_operator(item.vehicle.trip.route_id)
         return Vehicle.objects.get_or_create(
             {
-                "fleet_code": item.vehicle.vehicle.label.strip() or vehicle_code,
-                "reg": item.vehicle.vehicle.license_plate.replace(" ", ""),
+                "fleet_code": (item.vehicle.vehicle.label.strip() or vehicle_code)[
+                    :24
+                ],
+                "reg": item.vehicle.vehicle.license_plate.replace(" ", "")[:24],
             },
-            operator=self.operator,
+            operator=operator,
             code=vehicle_code,
         )
 
@@ -253,6 +288,20 @@ class Command(GTFSRCommand):
                 pass
             else:
                 journey.route_name = journey.service.line_name
+
+        if not vehicle.operator_id:
+            # the feed may not give a route_id on the vehicle position itself
+            # (so get_vehicle couldn't look up an operator), but now that the
+            # trip/service has been resolved (e.g. via trip_id), backfill it
+            operator_id = None
+            if trip:
+                operator_id = trip.operator_id
+            elif journey.service_id:
+                operator = journey.service.operator.first()
+                operator_id = operator and operator.id
+            if operator_id:
+                vehicle.operator_id = operator_id
+                vehicle.save(update_fields=["operator"])
 
         vehicle.latest_journey_data = json_format.MessageToDict(item)
 
