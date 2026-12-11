@@ -906,7 +906,7 @@ class Command(ImportLiveVehiclesCommand):
         return location
 
     def get_items(self):
-        headers = {"User-Agent": settings.USER_AGENT}
+        headers = {"User-Agent": "bustimes.org"}
         if self.last_modified:
             headers["if-modified-since"] = http_date(self.last_modified.timestamp())
 
@@ -919,7 +919,7 @@ class Command(ImportLiveVehiclesCommand):
                 raise
             logger.warning("bulk archive timed out, trying fallback_url")
             response = self.session.get(
-                fallback_url, headers={"User-Agent": settings.USER_AGENT}, timeout=10
+                fallback_url, headers={"User-Agent": "bustimes.org"}, timeout=10
             )
         self.fetched_at = timezone.now()
 
