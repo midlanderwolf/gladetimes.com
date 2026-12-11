@@ -602,18 +602,32 @@ def do_stops(feed: gtfs_kit.feed.Feed, source) -> dict:
     return StopPoint.objects.in_bulk(stops)
 
 
-def get_operators(feed: gtfs_kit.feed.Feed) -> dict:
+def get_operators(feed: gtfs_kit.feed.Feed, region_id: str | None = None) -> dict:
     operators = {}
     for row in feed.agency.itertuples():
-        operator, _ = Operator.objects.get_or_create(
-            noc=get_str(row, "agency_noc", default=row.agency_id),
-            defaults={
-                "name": row.agency_name,
-                "url": get_str(row, "agency_url"),
-                "phone": get_str(row, "agency_phone"),
-                "email": get_str(row, "agency_email"),
-            },
-        )
+        noc = get_str(row, "agency_noc", default=row.agency_id)
+        try:
+            operator = Operator.objects.get(noc=noc)
+        except Operator.DoesNotExist:
+            # some feeds (e.g. TfNSW) give the same real operator a
+            # different agency_id (used as noc) in different parts of the
+            # feed (e.g. per contract region) - reuse an existing Operator
+            # with the same name in this region instead of creating a
+            # duplicate
+            operator = (
+                Operator.objects.filter(region_id=region_id, name=row.agency_name)
+                .order_by("noc")
+                .first()
+            )
+            if operator is None:
+                operator = Operator.objects.create(
+                    noc=noc,
+                    name=row.agency_name,
+                    url=get_str(row, "agency_url"),
+                    phone=get_str(row, "agency_phone"),
+                    email=get_str(row, "agency_email"),
+                    region_id=region_id,
+                )
         operators[row.agency_id] = operator
     return operators
 
