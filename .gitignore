@@ -26,3 +26,5 @@ IE_Update.sh
 UK_Update.sh
 GTFS_update.log
 archive/
+busstops/management/commands/delete_german_operators.py
+config/approved_discord_ids.txt
