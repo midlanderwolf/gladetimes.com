@@ -1,5 +1,7 @@
 import logging
 import re
+import sys
+import warnings
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -8,6 +10,7 @@ import pandas as pd
 from django.conf import settings
 from django.core.management.base import BaseCommand
 from django.db import transaction
+from tqdm import tqdm
 
 from busstops.models import DataSource, Operator, Service, ServiceColour, StopPoint
 
@@ -29,6 +32,10 @@ from ...gtfs_utils import (
 from ...models import Route, StopTime, Trip
 
 logger = logging.getLogger(__name__)
+
+# insert StopTimes in chunks of this size, instead of building one huge list
+# in memory - a feed the size of GTFS.de can have tens of millions of rows
+STOP_TIME_BATCH_SIZE = 50_000
 
 
 # all-caps town name, then a stop name with some lowercase letters
@@ -53,15 +60,38 @@ class Command(BaseCommand):
                 name
                 for name, feed in FEEDS.items()
                 if feed.static_url or feed.static_path
-            ],
+            ]
+            + ["all"],
         )
         parser.add_argument(
             "--force",
             action="store_true",
             help="Import data even if the GTFS feeds haven't changed",
         )
+        parser.add_argument(
+            "--progress",
+            action="store_true",
+            default=sys.stdout.isatty() and not settings.TEST,
+            help="Show progress bars (default: auto-detect based on terminal)",
+        )
 
-    def handle(self, feed, force, *args, **options):
+    def handle(self, feed, force, progress, *args, **options):
+        self.show_progress = progress
+        if feed == "all":
+            feeds = [
+                name
+                for name, feed_config in FEEDS.items()
+                if feed_config.static_url or feed_config.static_path
+            ]
+            for name in feeds:
+                try:
+                    self.handle_feed(name, force)
+                except Exception:
+                    logger.exception(f"error importing {name}")
+            return
+        self.handle_feed(feed, force)
+
+    def handle_feed(self, feed, force):
         feed_config = FEEDS[feed]
         prefix = feed_config.stop_id_prefix
         timezone = feed_config.timezone
@@ -88,10 +118,20 @@ class Command(BaseCommand):
 
         logger.info(f"{source} {last_modified}")
 
-        feed = gtfs_kit.read_feed(path, dist_units="km")
+        logger.info("reading feed")
+        with warnings.catch_warnings():
+            # harmless - caused by non-standard extension columns (e.g.
+            # platform_code, trip_note) that gtfs_kit doesn't have a dtype
+            # for, which pandas then infers per chunk
+            warnings.filterwarnings("ignore", category=pd.errors.DtypeWarning)
+            feed = gtfs_kit.read_feed(path, dist_units="km")
         if "location_type" in feed.stops:
             # not stations, entrances etc
             feed.stops = feed.stops[feed.stops.location_type.fillna(0) == 0]
+        logger.info(
+            f"{len(feed.stops)} stops, {len(feed.routes)} routes, "
+            f"{len(feed.trips)} trips, {len(feed.stop_times)} stop times"
+        )
 
         set_stop_time_defaults(feed)
 
@@ -99,7 +139,7 @@ class Command(BaseCommand):
             if "agency_noc" not in feed.agency.columns:
                 # Operator.noc is max_length=10 - agency_id may be longer
                 feed.agency["agency_noc"] = feed.agency["agency_id"].str[:10]
-            operators = get_operators(feed)
+            operators = get_operators(feed, region_id=feed_config.region or None)
         else:
             agency = next(feed.agency.itertuples())
             operator = Operator.objects.get_or_create(
@@ -108,6 +148,7 @@ class Command(BaseCommand):
                     "name": feed_config.operator_name or agency.agency_name,
                     "url": get_str(agency, "agency_url"),
                     "timezone": timezone,
+                    "region_id": feed_config.region or None,
                 },
             )[0]
             operators = {None: operator}
@@ -120,9 +161,13 @@ class Command(BaseCommand):
         routes = []
 
         # upsert stops
+        logger.info("importing stops")
         stops = {}
         new_stops = []
-        for stop in feed.stops.itertuples():
+        stop_rows = feed.stops.itertuples()
+        if self.show_progress:
+            stop_rows = tqdm(stop_rows, desc="stops", total=len(feed.stops))
+        for stop in stop_rows:
             stop_id = stop.stop_id
             if feed_config.stop_ids_are_uuids:
                 stop_id = stop_id.replace("-", "")
@@ -153,6 +198,7 @@ class Command(BaseCommand):
             update_fields=["common_name", "indicator", "latlong", "bearing", "town"],
         )
 
+        logger.info("importing calendars")
         calendars = get_calendars(feed, source)
 
         colours = {
@@ -161,9 +207,19 @@ class Command(BaseCommand):
         }
 
         route_operators = {}
+        # routes with no useful route_short_name/route_long_name to show, or
+        # whose route_long_name is unhelpful (feed_config.overwrite_route_long_name)
+        # - their description gets derived from stop names further down, once
+        # we know each route's representative trip and its first/last stops
+        routes_needing_derived_description = []
 
+        logger.info("importing routes")
         has_shapes = feed.shapes is not None
-        for row in feed.get_routes(as_gdf=has_shapes).itertuples():
+        route_rows = feed.get_routes(as_gdf=has_shapes)
+        route_iter = route_rows.itertuples()
+        if self.show_progress:
+            route_iter = tqdm(route_iter, desc="routes", total=len(route_rows))
+        for row in route_iter:
             operator = operators.get(get_str(row, "agency_id"))
             if operator is None and len(operators) == 1:
                 # agency_id is optional if there's only one agency
@@ -171,6 +227,7 @@ class Command(BaseCommand):
             route_operators[row.route_id] = operator
 
             line_name = get_str(row, "route_short_name")
+            long_name = get_str(row, "route_long_name")
             services_key = (operator.pk, line_name)
             if services_key in existing_services:
                 service = existing_services[services_key]
@@ -187,10 +244,13 @@ class Command(BaseCommand):
             route.service = service
             route.line_name = line_name
             service.source = source
-            service.description = route.description = get_str(
-                row, "route_long_name"
-            ).removeprefix(f"{route.line_name} ")
+            service.description = route.description = long_name.removeprefix(
+                f"{route.line_name} "
+            )
             service.current = True
+
+            if feed_config.overwrite_route_long_name or not (line_name or long_name):
+                routes_needing_derived_description.append(route)
 
             if route_color := get_str(row, "route_color"):
                 bg = f"#{route_color}"
@@ -214,14 +274,22 @@ class Command(BaseCommand):
 
             existing_routes[route.code] = route  # deals with duplicate rows
 
+        logger.info("importing trips")
         existing_trips = {}
         for operator in operators.values():
             for trip in operator.trip_set.all():
                 existing_trips[(operator.pk, trip.vehicle_journey_code)] = trip
         trips = {}
-        for row in feed.trips.itertuples():
+        # a representative trip id for each route, used below to derive a
+        # route's description from its first and last stop names
+        route_trip_ids = {}
+        trip_rows = feed.trips.itertuples()
+        if self.show_progress:
+            trip_rows = tqdm(trip_rows, desc="trips", total=len(feed.trips))
+        for row in trip_rows:
             route = existing_routes[row.route_id]
             operator = route_operators[row.route_id]
+            route_trip_ids.setdefault(row.route_id, row.trip_id)
             headsign = get_str(row, "trip_headsign").removeprefix(f"{route.line_name} ")
             direction_id = getattr(row, "direction_id", None)
             trip = Trip(
@@ -244,6 +312,7 @@ class Command(BaseCommand):
             trips[trip.vehicle_journey_code] = trip
         del existing_trips
 
+        logger.info("sorting stop times")
         stop_times_df = feed.stop_times.copy()
         # trim leading " " from times
         stop_times_df["arrival_time"] = stop_times_df.arrival_time.str.lstrip()
@@ -251,38 +320,34 @@ class Command(BaseCommand):
         sorted_stop_times, first_stop_times, last_stop_times = (
             get_first_and_last_stop_times(stop_times_df)
         )
-
-        stop_times = []
-        for row in sorted_stop_times.itertuples():
-            trip = trips[row.trip_id]
-
-            is_last = row.stop_sequence == last_stop_times.stop_sequence[row.trip_id]
-            arrival, departure = get_arrival_and_departure(
-                row.arrival_time, row.departure_time, is_last
-            )
-
-            stop_time = StopTime(
-                arrival=arrival,
-                departure=departure,
-                sequence=row.stop_sequence,
-                trip=trip,
-                timing_point=bool(row.timepoint),
-                pick_up=(row.pickup_type != 1),
-                set_down=(row.drop_off_type != 1),
-            )
-
-            stop_time.stop = stops[row.stop_id]
-
-            stop_times.append(stop_time)
+        del stop_times_df
 
         for trip_id in set_trip_times(trips, first_stop_times, last_stop_times, stops):
             logger.warning(f"trip {trip_id} has no stop times")
 
+        if routes_needing_derived_description:
+            logger.info("deriving route names from stop names")
+            for route in routes_needing_derived_description:
+                trip_id = route_trip_ids.get(route.code)
+                if trip_id is None:
+                    continue
+                first_stop = stops.get(first_stop_times.stop_id.get(trip_id))
+                last_stop = stops.get(last_stop_times.stop_id.get(trip_id))
+                if not first_stop or not last_stop:
+                    continue
+                description = f"{first_stop.common_name} - {last_stop.common_name}"
+                if description != route.description:
+                    route.description = route.service.description = description
+                    route.save(update_fields=["description"])
+                    route.service.save(update_fields=["description"])
+
+        logger.info("doing route links")
         feed_stops = {row.stop_id: row for row in feed.stops.itertuples()}
         stop_codes = {stop_id: stop.atco_code for stop_id, stop in stops.items()}
         do_route_links(feed, source, existing_routes, feed_stops, stop_codes)
 
         with transaction.atomic():
+            logger.info("saving trips")
             trip_objs = [trip for trip in trips.values() if trip is not None]
             existing_trips = save_trips(
                 trip_objs,
@@ -301,8 +366,47 @@ class Command(BaseCommand):
             )
 
             StopTime.objects.filter(trip__in=existing_trips).delete()
-            StopTime.objects.bulk_create(stop_times)
 
+            # build and insert stop times in batches, rather than holding
+            # every StopTime object (there can be tens of millions, for a
+            # big feed like GTFS.de) in memory at once
+            logger.info("importing stop times")
+            stop_time_rows = sorted_stop_times.itertuples()
+            if self.show_progress:
+                stop_time_rows = tqdm(
+                    stop_time_rows, desc="stop times", total=len(sorted_stop_times)
+                )
+            stop_times_batch = []
+            for row in stop_time_rows:
+                trip = trips[row.trip_id]
+
+                is_last = (
+                    row.stop_sequence == last_stop_times.stop_sequence[row.trip_id]
+                )
+                arrival, departure = get_arrival_and_departure(
+                    row.arrival_time, row.departure_time, is_last
+                )
+
+                stop_time = StopTime(
+                    arrival=arrival,
+                    departure=departure,
+                    sequence=row.stop_sequence,
+                    trip=trip,
+                    timing_point=bool(row.timepoint),
+                    pick_up=(row.pickup_type != 1),
+                    set_down=(row.drop_off_type != 1),
+                )
+
+                stop_time.stop = stops[row.stop_id]
+
+                stop_times_batch.append(stop_time)
+                if len(stop_times_batch) >= STOP_TIME_BATCH_SIZE:
+                    StopTime.objects.bulk_create(stop_times_batch)
+                    stop_times_batch = []
+            if stop_times_batch:
+                StopTime.objects.bulk_create(stop_times_batch)
+
+            logger.info("finishing import")
             finish_gtfs_import(
                 source,
                 list(operators.values()),
@@ -312,3 +416,5 @@ class Command(BaseCommand):
             )
 
             source.save(update_fields=["url", "datetime"])
+
+        logger.info("done")
