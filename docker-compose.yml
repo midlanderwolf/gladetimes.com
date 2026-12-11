@@ -3,6 +3,7 @@ x-app-environment: &app-environment
   - DATABASE_URL=${DATABASE_URL-postgis://postgres:postgres@postgres/postgres}
   - REDIS_URL=${REDIS_URL-redis://redis:6379}
   - NTA_API_KEY
+  - TFNSW_API_KEY
   - TRANSPORTAPI_APP_ID
   - TRANSPORTAPI_APP_KEY
   - ALLOWED_HOSTS

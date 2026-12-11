@@ -424,6 +424,8 @@ TRANSPORTAPI = {  # e.g. Nottingham Express Transit trams
 }
 
 NTA_API_KEY = os.environ.get("NTA_API_KEY")  # Ireland
+# value sent in the Authorization header as-is, e.g. "apikey xxxxxxxx"
+TFNSW_API_KEY = os.environ.get("TFNSW_API_KEY")  # Transport for NSW
 ALLOW_VEHICLE_NOTES_OPERATORS = (
     "NATX",  # National Express
     "SCLK",  # Scottish Citylink
