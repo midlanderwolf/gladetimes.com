@@ -3,3 +3,5 @@
 # that should be allowed to sign in with Discord.
 1238439672708075520 # gladegoober
 663623399020691456 # voidwrld
+1476837004351246397 # gooberglade
+290195698509676546 # maxie
