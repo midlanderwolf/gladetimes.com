@@ -3,6 +3,7 @@ import logging
 from datetime import UTC, datetime
 
 import requests
+from django.conf import settings
 from django.db import transaction
 from django.db.backends.postgresql.psycopg_any import DateTimeTZRange
 from django.utils import timezone
@@ -13,6 +14,7 @@ from busstops.models import DataSource, Operator, Service, StopPoint
 from bustimes.formatting import format_timedelta
 from bustimes.gtfs_feeds import FEEDS
 from bustimes.models import Trip
+from vehicles.management.commands.import_gtfsr_feed import parse_feed
 
 from .models import (
     AffectedJourney,
@@ -213,12 +215,17 @@ def handle_alert(situation_number, alert, feed, source, operator, current_situat
 def import_alerts(feed_name: str):
     feed = FEEDS[feed_name]
 
-    response = requests.get(
-        feed.alerts_url, headers={"User-Agent": "bustimes.org"}, timeout=10
-    )
+    headers = {"User-Agent": "bustimes.org"}
+    if feed.api_key_setting:
+        headers[feed.api_key_header or "Authorization"] = getattr(
+            settings, feed.api_key_setting
+        )
+
+    response = requests.get(feed.alerts_url, headers=headers, timeout=10)
     response.raise_for_status()
-    message = gtfs_realtime_pb2.FeedMessage()
-    message.ParseFromString(response.content)
+    # some feeds (e.g. TfNSW) have entities whose declared length is
+    # slightly too short for its contents - parse_feed copes with that
+    message = parse_feed(response.content)
 
     source = DataSource.objects.get_or_create(name=feed.source_name)[0]
     operator = Operator.objects.filter(noc=feed.noc).first()
