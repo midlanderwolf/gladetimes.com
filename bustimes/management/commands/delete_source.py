@@ -1,19 +1,27 @@
 from django.core.management.base import BaseCommand
 from django.db import transaction
+from tqdm import tqdm
 from busstops.models import DataSource, StopPoint, Service
-from bustimes.models import Route, Trip, StopTime, RouteLink
+from bustimes.models import Route, Trip
+
+DEFAULT_CHUNK_SIZE = 500
 
 
 class Command(BaseCommand):
-    help = 'Delete a data source and all associated data'
+    help = 'Delete a data source and all associated data, in chunks'
 
     def add_arguments(self, parser):
         parser.add_argument('source_name', type=str, nargs='?', help='Name of the DataSource to delete')
         parser.add_argument('--id', type=int, help='ID of the DataSource to delete')
+        parser.add_argument(
+            '--chunk-size', type=int, default=DEFAULT_CHUNK_SIZE,
+            help=f'Number of rows to delete per transaction (default: {DEFAULT_CHUNK_SIZE})'
+        )
 
     def handle(self, *args, **options):
         source_name = options['source_name']
         source_id = options['id']
+        chunk_size = options['chunk_size']
 
         if source_id:
             try:
@@ -31,42 +39,68 @@ class Command(BaseCommand):
             return
 
         for source in sources:
-            self._delete_source(source, source_name)
+            self._delete_source(source, source_name, chunk_size)
 
-    def _delete_source(self, source, source_name):
-        self.stdout.write(f'Deleting data for source "{source_name}" (ID: {source.id})')
+    def _delete_in_chunks(self, queryset, chunk_size, desc):
+        total = queryset.count()
+        done = 0
+        with tqdm(total=total, desc=desc) as bar:
+            while True:
+                ids = list(queryset.order_by('pk').values_list('pk', flat=True)[:chunk_size])
+                if not ids:
+                    break
+                with transaction.atomic():
+                    queryset.model.objects.filter(pk__in=ids).delete()
+                done += len(ids)
+                bar.update(len(ids))
+        return done
 
-        with transaction.atomic():
-            # Delete in order to avoid foreign key issues
-            # StopTimes first
-            stop_times_count = StopTime.objects.filter(trip__route__source=source).delete()[0]
-            self.stdout.write(f'Deleted {stop_times_count} StopTimes')
+    def _update_in_chunks(self, queryset, chunk_size, desc, **update_fields):
+        total = queryset.count()
+        done = 0
+        with tqdm(total=total, desc=desc) as bar:
+            while True:
+                ids = list(queryset.values_list('pk', flat=True)[:chunk_size])
+                if not ids:
+                    break
+                with transaction.atomic():
+                    queryset.model.objects.filter(pk__in=ids).update(**update_fields)
+                done += len(ids)
+                bar.update(len(ids))
+        return done
 
-            # Nullify destination references to stops from this source before deleting trips
-            trips_with_destination = Trip.objects.filter(destination__source=source)
-            trips_with_destination.update(destination=None)
-            self.stdout.write(f'Nullified destination for {trips_with_destination.count()} Trips')
+    def _delete_source(self, source, source_name, chunk_size):
+        self.stdout.write(f'Deleting data for source "{source.name}" (ID: {source.id})')
 
-            # Trips
-            trips_count = Trip.objects.filter(route__source=source).delete()[0]
-            self.stdout.write(f'Deleted {trips_count} Trips')
+        # nullify destination references to stops from this source before
+        # deleting those stops - done up front, in chunks, since it isn't
+        # affected by the deletion order below
+        self._update_in_chunks(
+            Trip.objects.filter(destination__source=source), chunk_size,
+            'nullifying Trip destinations', destination=None
+        )
 
-            # Routes
-            routes_count = Route.objects.filter(source=source).delete()[0]
-            self.stdout.write(f'Deleted {routes_count} Routes')
+        # deleting a Route cascades (at the database level) to its Trips,
+        # and deleting a Trip cascades to its StopTimes - so deleting Routes
+        # in chunks is enough to clear all of those, without the cost of
+        # Python ever touching the Trip/StopTime rows directly
+        routes_count = self._delete_in_chunks(
+            Route.objects.filter(source=source), chunk_size, 'Routes (+ Trips/StopTimes)'
+        )
 
-            # Services (may be shared, but delete those with this source)
-            services_count = Service.objects.filter(source=source).delete()[0]
-            self.stdout.write(f'Deleted {services_count} Services')
+        # Services may be shared with other sources, so only delete those
+        # with this source - this also cascades to RouteLinks
+        services_count = self._delete_in_chunks(
+            Service.objects.filter(source=source), chunk_size, 'Services'
+        )
 
-            # StopPoints (may be shared, delete only those with this source)
-            stops_count = StopPoint.objects.filter(source=source).delete()[0]
-            self.stdout.write(f'Deleted {stops_count} StopPoints')
+        # StopPoints may be shared too, so only delete those with this source
+        stops_count = self._delete_in_chunks(
+            StopPoint.objects.filter(source=source), chunk_size, 'StopPoints'
+        )
 
-            # RouteLinks
-            route_links_count = RouteLink.objects.filter(service__source=source).delete()[0]
-            self.stdout.write(f'Deleted {route_links_count} RouteLinks')
-
-            # Finally, the DataSource
-            source.delete()
-            self.stdout.write(self.style.SUCCESS(f'Successfully deleted DataSource "{source_name}" and all associated data'))
+        source.delete()
+        self.stdout.write(self.style.SUCCESS(
+            f'Successfully deleted DataSource "{source.name}" and all associated data '
+            f'({routes_count} Routes, {services_count} Services, {stops_count} StopPoints)'
+        ))
