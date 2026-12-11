@@ -25,6 +25,8 @@ class GTFSFeed:
     multi_operator: bool = False  # import/track one Operator per agency in
     # agency.txt (keyed by agency_noc, or agency_id if blank), instead of a
     # single Operator keyed by `noc`
+    region: str = ""  # id of a Region to attach newly created Operator(s) to
+    # (the Region must already exist - it's not created automatically)
     alert_ids_change: bool = False  # entity ids are different in every response
     skip_alert_headers: tuple = ()
     town_in_stop_names: bool = False  # e.g. "VALOGNES Le Gravier"
@@ -124,14 +126,21 @@ FEEDS = {
         alerts_url="https://openapi.emtmadrid.es/v1/bus/servicealerts/proto",
         stop_id_prefix="es-emt-",
     ),
-    "renfe": GTFSFeed(
-        source_name="Renfe",
-        noc="RENFE",
+    # "renfe": GTFSFeed(
+    #     source_name="Renfe",
+    #     noc="RENFE",
+    #     timezone="Europe/Madrid",
+    #     static_url="https://ssl.renfe.com/ftransit/Fichero_CER_FOMENTO/fomento_transit.zip",
+    #     stop_id_prefix="renfe-",
+    #     region="ES",
+    # ),
+    "renfe-distance": GTFSFeed(
+        source_name="Renfe Distance",
+        noc="RENFE-DST",
         timezone="Europe/Madrid",
-        static_url="https://www.data.gouv.fr/api/1/datasets/r/eae0fa46-087a-4018-ada9-d8add124e635",
-        vehicle_positions_url="https://www.data.gouv.fr/api/1/datasets/r/cb62a16d-f879-44e6-8e8b-8eafded361b7",
-        trip_updates_url="https://www.data.gouv.fr/api/1/datasets/r/db9c89fb-c174-4c38-b861-5c51cc1d8856",
+        static_url="https://ssl.renfe.com/gtransit/Fichero_AV_LD/google_transit.zip",
         stop_id_prefix="renfe-",
+        region="ES",
     ),
     "flixbus-us": GTFSFeed(
         source_name="FlixBus US",
@@ -150,6 +159,76 @@ FEEDS = {
         stop_id_prefix="titsa-",
         # titsa.com's server doesn't send its intermediate certificate
         extra_ca_certs=("titsa_intermediate.pem",),
+    ),
+    "vitoria": GTFSFeed(
+        source_name="Vitoria-Gasteiz",
+        noc="VITORIA",
+        timezone="Europe/Madrid",
+        static_url="http://www.vitoria-gasteiz.org/we001/http/vgTransit/google_transit.zip",
+        vehicle_positions_url="https://www.vitoria-gasteiz.org/we001/http/vgTransit/realTime/vehiclePositions.pb",
+        stop_id_prefix="es-vg-",
+        overwrite_route_long_name=True,
+    ),
+    "germany": GTFSFeed(
+        source_name="GTFS.de Timetables",
+        noc="GERMANY",
+        timezone="Europe/Berlin",
+        static_url="https://download.gtfs.de/germany/free/latest.zip",
+        vehicle_positions_url="https://realtime.gtfs.de/realtime-free.pb",
+        stop_id_prefix="de-",
+        multi_operator=True,
+        region="DE",
+        overwrite_route_long_name=True,
+    ),
+    "tfnsw": GTFSFeed(
+        source_name="Transport for NSW",
+        noc="TFNSW",
+        timezone="Australia/Sydney",
+        static_url="https://opendata.transport.nsw.gov.au/data/dataset/d1f68d4f-b778-44df-9823-cf2fa922e47f/resource/67974f14-01bf-47b7-bfa5-c7f2f8a950ca/download/full_greater_sydney_gtfs_static_0.zip",
+        vehicle_positions_url="https://api.transport.nsw.gov.au/v1/gtfs/vehiclepos/buses",
+        trip_updates_url="https://api.transport.nsw.gov.au/v1/gtfs/realtime/buses",
+        alerts_url="https://api.transport.nsw.gov.au/v2/gtfs/alerts/all",
+        stop_id_prefix="tfnsw-",
+        multi_operator=True,
+        region="AU",
+        api_key_setting="TFNSW_API_KEY",
+    ),
+    "tfnsw-trains": GTFSFeed(
+        source_name="Transport for NSW",
+        noc="TFNSW",
+        operator_name="Sydney Trains",
+        timezone="Australia/Sydney",
+        multi_operator=True,
+        vehicle_positions_url="https://api.transport.nsw.gov.au/v2/gtfs/vehiclepos/sydneytrains",
+        trip_updates_url="https://api.transport.nsw.gov.au/v2/gtfs/realtime/sydneytrains",
+        stop_id_prefix="tfnsw-",
+        region="AU",
+        api_key_setting="TFNSW_API_KEY",
+        
+    ),
+    "tfnsw-metro": GTFSFeed(
+        source_name="Transport for NSW",
+        noc="TFNSW",
+        operator_name="Sydney Metro",
+        timezone="Australia/Sydney",
+        multi_operator=True,
+        vehicle_positions_url="https://api.transport.nsw.gov.au/v2/gtfs/vehiclepos/metro",
+        trip_updates_url="https://api.transport.nsw.gov.au/v2/gtfs/realtime/metro",
+        stop_id_prefix="tfnsw-",
+        region="AU",
+        api_key_setting="TFNSW_API_KEY",
+    ),
+    "tfnsw-lightrail-innerwest": GTFSFeed(
+        source_name="Transport for NSW",
+        noc="TFNSW",
+        operator_name="Sydney Light Rail (Inner West)",
+        timezone="Australia/Sydney",
+        multi_operator=True,
+        vehicle_positions_url="https://api.transport.nsw.gov.au/v2/gtfs/vehiclepos/lightrail/innerwest",
+        trip_updates_url="https://api.transport.nsw.gov.au/v2/gtfs/realtime/lightrail/innerwest",
+        stop_id_prefix="tfnsw-",
+        region="AU",
+        api_key_setting="TFNSW_API_KEY",
     ),
     # static data and vehicle positions have their own importers
     "ember": GTFSFeed(
