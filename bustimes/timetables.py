@@ -129,6 +129,8 @@ class Timetable:
                         ],
                     ),
                     default=[],
+                    distinct=True,
+                    order_by="calendarbankholiday__bank_holiday__bankholidaydate__date",
                 ),
                 bank_holiday_exclusions=ArrayAgg(
                     "calendarbankholiday__bank_holiday__bankholidaydate__date",
@@ -140,6 +142,8 @@ class Timetable:
                         ],
                     ),
                     default=[],
+                    distinct=True,
+                    order_by="calendarbankholiday__bank_holiday__bankholidaydate__date",
                 ),
             )
             .prefetch_related("calendardate_set")
