@@ -160,16 +160,22 @@
     <thead>
         <tr>
             {% if object.line_names|length > 1 %}<th scope="col"></th>{% endif %}
-             <th scope="col">{% if not vehicle %}Vehicle{% else %}Route{% endif %}</th>
+            <th scope="col">{% if not vehicle %}Vehicle{% else %}Route{% endif %}</th>
             <th scope="col" colspan="2">Trip</th>
-            <th scope="col">To</th>
-            {% if map_column %}<th scope="col"></th>{% endif %}
-            {% if perms.vehicles.change_vehiclejourney %}<th scope="col"></th>{% endif %}
+            <th scope="col"{% if map_column %} colspan="2"{% endif %}>To</th>
             {% if block_column %}<th scope="col">Block</th>{% endif %}
         </tr>
     </thead>
     <tbody>
     {% for journey in journeys %}
+        {% if vehicle and journey.trip %}
+            {% for link in journey.trip.positioning_links_before %}
+                {% include "vehicles/positioning_link.html" %}
+            {% endfor %}
+        {% endif %}
+        {% if journey.predicted %}
+            {% include "vehicles/predicted_journey.html" %}
+        {% else %}
         <tr id="journey-{{ journey.id }}">
             {% if object.line_names|length > 1 %}
                 <td>
@@ -196,13 +202,10 @@
                 <td class="tabular">{{ journey.datetime|time:"H:i" }}{% if journey.datetime|date:"Y-m-d" > date.isoformat %}⁺¹{% endif %}</td>
             {% endif %}
             <td>{% firstof journey.destination journey.direction %}</td>
-            {% if map_column %}
-                <td class="link">{% if journey.locations is not False %}<a href="/map#journey={{ journey.id }}{% if not vehicle %}&context=service{% endif %}">Map</a>{% endif %}</td>
-            {% endif %}
-            {% if perms.vehicles.change_vehiclejourney %}
-                <td class="link">
-                    <a href="{% url 'admin:vehicles_vehiclejourney_change' journey.pk %}">✎</a>
-                </td>
+            {% if journey.locations is not False %}
+                <td class="link"><a href="/map#journey={{ journey.id }}{% if not vehicle %}&context=service{% endif %}">Map</a></td>
+            {% elif map_column %}
+                <td></td>
             {% endif %}
             {% if block_column %}
                 {% if journey.trip.block %}
@@ -216,11 +219,31 @@
                 {% else %}
                     <td></td>
                 {% endif %}
+            {% elif block_column %}
+                <td></td>
+            {% endif %}
+            {% if perms.vehicles.change_vehiclejourney %}
+                <td class="link">
+                    <a href="{% url 'admin:vehicles_vehiclejourney_change' journey.pk %}">✎</a>
+                </td>
             {% endif %}
         </tr>
+        {% endif %}
+        {% if vehicle and journey.trip %}
+            {% for link in journey.trip.positioning_links_after %}
+                {% include "vehicles/positioning_link.html" %}
+            {% endfor %}
+        {% endif %}
     {% endfor %}
+    </tbody>
+    {% if predictions %}
+    <tbody class="predictions">
     {% for trip in predictions %}
-        <tr class="prediction">
+        {% for link in trip.positioning_links_before %}
+            {% include "vehicles/positioning_link.html" %}
+        {% endfor %}
+        <tr>
+            {% if object.line_names|length > 1 %}<td></td>{% endif %}
             <td>{{ trip.line_name }}</td>
             <td></td>
             {% if trip.get_absolute_url %}
@@ -228,13 +251,16 @@
             {% else %}
                 <td class="tabular">{{ trip }}</td>
             {% endif %}
-            <td>{{ trip.destination_name }}</td>
-            {% if map_column %}<td></td>{% endif %}
-            {% if perms.vehicles.change_vehiclejourney %}<td></td>{% endif %}
-            {% if block_column %}<td>{% firstof trip.block_no trip.block %}</td>{% endif %}
+            <td{% if map_column %} colspan="2"{% endif %}>{{ trip.destination_name }}</td>
+            <td>{% firstof trip.block_no trip.block %}</td>
         </tr>
+        {% for link in trip.positioning_links_after %}
+            {% include "vehicles/positioning_link.html" %}
+        {% endfor %}
     {% endfor %}
-    </tbody></table></div>
+    </tbody>
+    {% endif %}
+    </table></div>
     {% endtimezone %}
 {% endif %}
 

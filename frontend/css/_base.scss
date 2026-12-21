@@ -469,8 +469,14 @@ form p select {
     }
 }
 
-.prediction {
+.predictions,
+.predicted,
+.positioning {
     opacity: .6;
+}
+
+.predictions .positioning {
+    opacity: 1;
 }
 
 .groupings {
