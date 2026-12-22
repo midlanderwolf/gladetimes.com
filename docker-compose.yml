@@ -65,15 +65,6 @@ services:
     command: uv run manage.py distribute_vehicle_locations
     restart: on-failure
 
-  listen:
-    image: bustimesorg-web
-    depends_on:
-      - web
-    environment: *app-environment
-    volumes: *app-volumes
-    command: uv run manage.py listen
-    restart: on-failure
-
   huey:
     image: bustimesorg-web
     depends_on:
