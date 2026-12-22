@@ -70,6 +70,11 @@ def parse_feed(data: bytes):
 
 
 class Command(GTFSRCommand):
+    def get_vehicle_identity(self, item):
+        if self.feed.vehicle_id_prefer_label and item.vehicle.vehicle.label.strip():
+            return item.vehicle.vehicle.label.strip()
+        return item.vehicle.vehicle.id.strip()
+
     @staticmethod
     def get_journey_identity(item):
         # some feeds (e.g. HSL) never give a trip_id, so (route_id, trip_id,
@@ -188,7 +193,7 @@ class Command(GTFSRCommand):
         cache.set(f"{self.feed_name}_trip_updates", trip_updates, 300)
 
     def get_vehicle(self, item):
-        vehicle_code = item.vehicle.vehicle.id.strip()
+        vehicle_code = self.get_vehicle_identity(item)
         operator = self.operator
         if operator is None and item.vehicle.trip.route_id:
             operator = self.get_operator(item.vehicle.trip.route_id)

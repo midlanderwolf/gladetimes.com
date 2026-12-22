@@ -632,6 +632,37 @@ def get_operators(feed: gtfs_kit.feed.Feed, region_id: str | None = None) -> dic
     return operators
 
 
+def resolve_existing_operators(
+    agency_df, region_id: str | None = None
+) -> set:
+    """Like get_operators(), but only looks up Operators that already exist
+    (by noc, falling back to name+region) - it never creates one.
+
+    Used to find which real Operator(s) correspond to agency rows a
+    multi_operator feed is skipping this run (excluded_operators/
+    included_operators), so their stale Services under this source can be
+    cleaned up - even if the feed's own agency_id/agency_noc for that
+    operator has changed since the last import (e.g. GTFS.de's agency_id for
+    a given operator isn't stable between releases), which is why the
+    skipped config value itself can't just be used as the Operator.noc to
+    clean up.
+    """
+    nocs = set()
+    for row in agency_df.itertuples():
+        noc = get_str(row, "agency_noc", default=row.agency_id)
+        try:
+            operator = Operator.objects.get(noc=noc)
+        except Operator.DoesNotExist:
+            operator = (
+                Operator.objects.filter(region_id=region_id, name=row.agency_name)
+                .order_by("noc")
+                .first()
+            )
+        if operator:
+            nocs.add(operator.noc)
+    return nocs
+
+
 def save_trips(trip_objs: list, fields: list, batch_size: int = 1000) -> list:
     """Bulk create new Trips (those with no id) and bulk update existing ones
     (reused from a previous import, so foreign keys elsewhere don't get

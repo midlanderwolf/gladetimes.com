@@ -1,0 +1,3 @@
+trip_id,arrival_time,departure_time,stop_id,stop_sequence,pickup_type,drop_off_type
+T9,08:00:00,08:00:00,ST9,1,,1
+T9,08:10:00,08:10:00,ST10,2,,

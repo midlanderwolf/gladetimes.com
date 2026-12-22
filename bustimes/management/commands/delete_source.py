@@ -3,6 +3,7 @@ from django.db import transaction
 from tqdm import tqdm
 from busstops.models import DataSource, StopPoint, Service
 from bustimes.models import Route, Trip
+from vehicles.models import VehicleJourney
 
 DEFAULT_CHUNK_SIZE = 500
 
@@ -88,10 +89,35 @@ class Command(BaseCommand):
             Route.objects.filter(source=source), chunk_size, 'Routes (+ Trips/StopTimes)'
         )
 
+        # VehicleJourney.service is models.DO_NOTHING (Django won't cascade
+        # it), but the DB still enforces the FK, so nullify it up front or
+        # deleting Services below fails with a ForeignKeyViolation
+        self._update_in_chunks(
+            VehicleJourney.objects.filter(service__source=source), chunk_size,
+            'nullifying VehicleJourney services', service=None
+        )
+
         # Services may be shared with other sources, so only delete those
-        # with this source - this also cascades to RouteLinks
+        # with this source. Routes for this source were just deleted above,
+        # so a Service that still has a surviving Route must belong to some
+        # *other* source too (e.g. a buggy multi_operator import once
+        # mismatched an Operator and overwrote an existing Service's
+        # `source`, while leaving the real owning source's Route pointing
+        # at it) - skip deleting those, to avoid cascading the delete into
+        # another source's live Route/Trip/StopTime data. Service.source is
+        # SET_NULL, so deleting this DataSource at the end still clears
+        # their stale `source` reference safely.
+        shared_count = Service.objects.filter(
+            source=source, route__isnull=False
+        ).count()
+        if shared_count:
+            self.stdout.write(self.style.WARNING(
+                f'Skipping {shared_count} Service(s) still referenced by another '
+                f"source's Route - likely corrupted by a past Operator mismatch"
+            ))
         services_count = self._delete_in_chunks(
-            Service.objects.filter(source=source), chunk_size, 'Services'
+            Service.objects.filter(source=source, route__isnull=True),
+            chunk_size, 'Services'
         )
 
         # StopPoints may be shared too, so only delete those with this source

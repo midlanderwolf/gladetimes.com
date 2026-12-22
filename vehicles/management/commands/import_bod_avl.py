@@ -216,6 +216,7 @@ class Command(ImportLiveVehiclesCommand):
         self.reply_key = f"bod_avl_done:{uuid.uuid4()}"
         self.cycle = 0
         self.pending = 0
+        self.offset = 0
 
     @staticmethod
     def add_arguments(parser):
@@ -1000,6 +1001,15 @@ class Command(ImportLiveVehiclesCommand):
             items = [
                 _elem_to_dict(a) for a in delivery.findall(f"{{{ns}}}VehicleActivity")
             ]
+
+        # Skills Motor Coaches (SKIL) has its own dedicated live tracker
+        # (import_skills) - letting BODS AVL process it too would mean two
+        # sources fighting over the same vehicles/journeys
+        items = [
+            item
+            for item in items
+            if item["MonitoredVehicleJourney"]["OperatorRef"] != "SKIL"
+        ]
 
         return items
 

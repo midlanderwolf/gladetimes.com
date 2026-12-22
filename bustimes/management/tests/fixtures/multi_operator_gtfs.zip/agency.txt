@@ -1,0 +1,3 @@
+agency_id,agency_name,agency_url,agency_timezone
+DE1,Kept Operator,http://example.com,Europe/Berlin
+2e,MVG,http://example.com,Europe/Berlin

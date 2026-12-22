@@ -1,0 +1,3 @@
+stop_id,stop_name,stop_lat,stop_lon,location_type
+ST9,Collision Stop A,50.0,4.0,0
+ST10,Collision Stop B,50.1,4.1,0

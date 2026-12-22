@@ -25,6 +25,7 @@ from ...gtfs_utils import (
     get_first_and_last_stop_times,
     get_operators,
     get_str,
+    resolve_existing_operators,
     save_trips,
     set_stop_time_defaults,
     set_trip_times,
@@ -135,10 +136,70 @@ class Command(BaseCommand):
 
         set_stop_time_defaults(feed)
 
+        self.cleanup_operator_nocs = set()
+
         if feed_config.multi_operator:
             if "agency_noc" not in feed.agency.columns:
-                # Operator.noc is max_length=10 - agency_id may be longer
-                feed.agency["agency_noc"] = feed.agency["agency_id"].str[:10]
+                # Operator.noc is max_length=10 - agency_id may be longer.
+                # Apply agency_noc_prefix (if set) to namespace agency_id,
+                # which is often just a small sequential integer with no
+                # namespacing of its own, and so can otherwise collide with
+                # another multi_operator feed's agency_id (e.g. GTFS.be's
+                # and GTFS.de's agency_ids overlap) and wrongly reuse that
+                # feed's Operator
+                feed.agency["agency_noc"] = (
+                    feed_config.agency_noc_prefix + feed.agency["agency_id"]
+                ).str[:10]
+
+            if feed_config.included_operators:
+                # the opposite of excluded_operators - skip every agency
+                # *except* these
+                skip_mask = ~feed.agency["agency_noc"].isin(
+                    feed_config.included_operators
+                )
+            elif feed_config.excluded_operators:
+                skip_mask = feed.agency["agency_noc"].isin(
+                    feed_config.excluded_operators
+                )
+            else:
+                skip_mask = None
+
+            if skip_mask is not None:
+                excluded_agency_ids = set(feed.agency.loc[skip_mask, "agency_id"])
+                if excluded_agency_ids:
+                    self.cleanup_operator_nocs = resolve_existing_operators(
+                        feed.agency[feed.agency["agency_id"].isin(excluded_agency_ids)],
+                        region_id=feed_config.region or None,
+                    )
+                    # drop that agency's routes/trips/stop_times too, not
+                    # just the agency row - routes.txt/trips.txt reference
+                    # route_id/trip_id, which get looked up later assuming
+                    # every remaining row belongs to a kept route/trip
+                    feed.agency = feed.agency[
+                        ~feed.agency["agency_id"].isin(excluded_agency_ids)
+                    ]
+                    excluded_route_ids = set(
+                        feed.routes.loc[
+                            feed.routes["agency_id"].isin(excluded_agency_ids),
+                            "route_id",
+                        ]
+                    )
+                    feed.routes = feed.routes[
+                        ~feed.routes["route_id"].isin(excluded_route_ids)
+                    ]
+                    excluded_trip_ids = set(
+                        feed.trips.loc[
+                            feed.trips["route_id"].isin(excluded_route_ids),
+                            "trip_id",
+                        ]
+                    )
+                    feed.trips = feed.trips[
+                        ~feed.trips["trip_id"].isin(excluded_trip_ids)
+                    ]
+                    feed.stop_times = feed.stop_times[
+                        ~feed.stop_times["trip_id"].isin(excluded_trip_ids)
+                    ]
+
             operators = get_operators(feed, region_id=feed_config.region or None)
         else:
             agency = next(feed.agency.itertuples())
@@ -414,6 +475,24 @@ class Command(BaseCommand):
                 trip_objs,
                 update_geometry=True,
             )
+
+            if self.cleanup_operator_nocs:
+                # finish_gtfs_import already deleted this source's stale
+                # Routes (and cascaded Trips/StopTimes) for skipped operators
+                # (excluded_operators, or everyone but included_operators),
+                # since they were left out of `operators`/`routes` above -
+                # but it only marks a processed operator's now-routeless
+                # Services as not current, via operator.trip_set, which is
+                # operator-wide rather than scoped to this source. Doing
+                # that for a skipped operator here instead (scoped to
+                # `source`) avoids wiping that operator's Trips from its
+                # *other*, dedicated source, while still clearing up this
+                # source's now-empty Services for it.
+                source.service_set.filter(
+                    operator__noc__in=self.cleanup_operator_nocs,
+                    current=True,
+                    route__isnull=True,
+                ).update(current=False)
 
             source.save(update_fields=["url", "datetime"])
 

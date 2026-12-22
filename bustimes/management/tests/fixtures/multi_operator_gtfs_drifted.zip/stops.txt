@@ -1,0 +1,5 @@
+stop_id,stop_name,stop_lat,stop_lon,location_type
+ST1,Kept Stop A,52.0,13.0,0
+ST2,Kept Stop B,52.1,13.1,0
+ST3,Excluded Stop A,48.0,11.0,0
+ST4,Excluded Stop B,48.1,11.1,0

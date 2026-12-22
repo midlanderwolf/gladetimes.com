@@ -1,12 +1,13 @@
 from datetime import timedelta
 from http import HTTPStatus
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from zoneinfo import ZoneInfo
 
 import fakeredis
 import time_machine
 import vcr
 from django.test import TestCase, override_settings
+from google.transit import gtfs_realtime_pb2
 
 from busstops.models import DataSource, Operator, Service, StopPoint, StopUsage
 from bustimes.models import Calendar, Route, StopTime, Trip
@@ -144,6 +145,52 @@ class GTFSRTTest(TestCase):
             # cancelled trip:
             response = self.client.get(self.cancellable_trip.get_absolute_url())
             self.assertTrue(response.context["stops_json"])
+
+    @patch(
+        "departures.gtfsr.redis_client",
+        fakeredis.FakeStrictRedis(),
+    )
+    def test_vbb(self):
+        feed = gtfs_realtime_pb2.FeedMessage()
+        feed.header.gtfs_realtime_version = "2.0"
+        entity = feed.entity.add(id="1")
+        entity.trip_update.trip.trip_id = "308764738"
+        entity.trip_update.stop_time_update.add(
+            stop_sequence=1, stop_id="de:11000:900029101:1:51"
+        )
+        response = Mock(status_code=200, content=feed.SerializeToString())
+        response.raise_for_status = lambda: None
+
+        with (
+            override_settings(
+                CACHES={
+                    "default": {
+                        "BACKEND": "django.core.cache.backends.redis.RedisCache",
+                        "LOCATION": "redis://",
+                        "OPTIONS": {"connection_class": fakeredis.FakeRedisConnection},
+                    }
+                },
+            ),
+            patch("departures.gtfsr.requests.get", return_value=response) as mock_get,
+        ):
+            trip_updates = gtfsr.get_trip_updates("vbb")
+
+            mock_get.assert_called_once()
+            args, kwargs = mock_get.call_args
+            self.assertEqual(args[0], "https://production.gtfsrt.vbb.de/data")
+            # VBB's server 403s requests with no User-Agent header
+            self.assertEqual(kwargs["headers"]["User-Agent"], "bustimes.org")
+
+            self.assertEqual(trip_updates["308764738"]["trip"]["tripId"], "308764738")
+
+            # the lock (ex=60) means a second call within the window doesn't
+            # fetch again - it falls back to the cache
+            with patch(
+                "departures.gtfsr.requests.get", return_value=response
+            ) as mock_get_2:
+                trip_updates_2 = gtfsr.get_trip_updates("vbb")
+            mock_get_2.assert_not_called()
+            self.assertEqual(trip_updates_2, trip_updates)
 
     @time_machine.travel("2022-05-04T05:50:00Z")  # 06:50 BST
     def test_late_departure(self):

@@ -6,6 +6,7 @@ from django.core.management import call_command
 from django.test import TestCase
 from google.transit import gtfs_realtime_pb2
 
+from bustimes.gtfs_feeds import GTFSFeed
 from busstops.models import DataSource, Operator
 
 from ...models import Vehicle
@@ -60,6 +61,42 @@ class GTFSRFeedTest(TestCase):
         entity.vehicle.trip.start_time = "07:15:00"
         journey = command.get_journey(entity, Vehicle())
         self.assertEqual(str(journey.datetime), "2026-10-27 07:15:00+01:00")
+
+    def test_get_vehicle_identity_prefers_stable_label(self):
+        # TfNSW's buses feed reuses vehicle.vehicle.id for something that
+        # changes every trip, unlike vehicle.vehicle.label - so a bus was
+        # getting a new Vehicle every time it started a new trip
+        command = Command()
+        command.feed = GTFSFeed(
+            source_name="Transport for NSW",
+            noc="TFNSW",
+            timezone="Australia/Sydney",
+            vehicle_id_prefer_label=True,
+        )
+
+        first = gtfs_realtime_pb2.FeedEntity(id="1")
+        first.vehicle.vehicle.id = "trip-session-1"
+        first.vehicle.vehicle.label = "MO1234"
+
+        second = gtfs_realtime_pb2.FeedEntity(id="2")
+        second.vehicle.vehicle.id = "trip-session-2"
+        second.vehicle.vehicle.label = "MO1234"
+
+        self.assertEqual(
+            command.get_vehicle_identity(first), command.get_vehicle_identity(second)
+        )
+        self.assertEqual(command.get_vehicle_identity(first), "MO1234")
+
+        # falls back to id when label is blank
+        no_label = gtfs_realtime_pb2.FeedEntity(id="3")
+        no_label.vehicle.vehicle.id = "trip-session-3"
+        self.assertEqual(command.get_vehicle_identity(no_label), "trip-session-3")
+
+        # other feeds (vehicle_id_prefer_label unset) keep using id
+        command.feed = GTFSFeed(
+            source_name="Cap Cotentin", noc="CAPC", timezone="Europe/Paris"
+        )
+        self.assertEqual(command.get_vehicle_identity(first), "trip-session-1")
 
     def test_import_zditm_vehicles(self):
         Operator.objects.create(noc="ZDITM", name="ZDiTM Szczecin")

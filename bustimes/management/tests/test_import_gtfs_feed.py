@@ -11,13 +11,13 @@ from django.test import TestCase, override_settings
 from google.protobuf import json_format
 from google.transit import gtfs_realtime_pb2
 
-from busstops.models import Service
+from busstops.models import Operator, Service, StopPoint
 from disruptions import gtfsr_alerts
 from disruptions.models import Situation
 from vehicles.management.commands import import_gtfsr_feed
 from vehicles.models import Vehicle, VehicleJourney
 
-from ...gtfs_feeds import FEEDS
+from ...gtfs_feeds import FEEDS, GTFSFeed
 from ...models import Trip
 from ..commands.import_gtfs_feed import TOWN_IN_STOP_NAME
 
@@ -382,6 +382,182 @@ class NevadaTest(TestCase):
             ).SerializeToString()
             gtfsr_alerts.import_alerts("rtcsnv")
             self.assertFalse(Situation.objects.exists())
+
+
+@override_settings(DATA_DIR=FIXTURES_DIR)
+class ExcludedOperatorsTest(TestCase):
+    def test_excluded_operator_skipped(self):
+        # a multi_operator feed with 2 agencies, one of which ("2e") is
+        # configured as excluded_operators - e.g. because a separate,
+        # dedicated feed with better data already covers it
+        feed = GTFSFeed(
+            source_name="Multi Operator Test",
+            noc="MULTITEST",
+            timezone="Europe/Berlin",
+            static_path="multi_operator_gtfs.zip",
+            stop_id_prefix="mt-",
+            multi_operator=True,
+            excluded_operators=("2e",),
+        )
+        with patch.dict(FEEDS, multitest=feed):
+            call_command("import_gtfs_feed", "multitest")
+
+        self.assertTrue(Operator.objects.filter(noc="DE1").exists())
+        self.assertFalse(Operator.objects.filter(noc="2e").exists())
+
+        self.assertEqual(Service.objects.count(), 1)
+        self.assertEqual(Service.objects.get().line_name, "R1")
+
+        self.assertTrue(Trip.objects.filter(vehicle_journey_code="T1").exists())
+        self.assertFalse(Trip.objects.filter(vehicle_journey_code="T2").exists())
+
+        # stops.txt has no agency - all stops still get imported, even ones
+        # only used by the excluded operator's (now dropped) trips
+        self.assertTrue(StopPoint.objects.filter(atco_code="mt-ST3").exists())
+
+    def test_excluding_an_already_imported_operator_wipes_its_stale_data(self):
+        # first import both agencies normally (as if excluded_operators
+        # hadn't been configured yet)
+        feed = GTFSFeed(
+            source_name="Multi Operator Test 2",
+            noc="MULTITEST2",
+            timezone="Europe/Berlin",
+            static_path="multi_operator_gtfs.zip",
+            stop_id_prefix="mt2-",
+            multi_operator=True,
+        )
+        with patch.dict(FEEDS, multitest2=feed):
+            call_command("import_gtfs_feed", "multitest2")
+
+        self.assertEqual(
+            Service.objects.filter(operator__noc="2e", current=True).count(), 1
+        )
+        self.assertTrue(Trip.objects.filter(operator__noc="2e").exists())
+
+        # now reconfigure it with "2e" excluded (e.g. because it's got its
+        # own dedicated feed elsewhere) and reimport - its now-stale Route,
+        # Trip and Service rows under *this* source should get cleaned up,
+        # without deleting the Operator itself (its NOC may still be in use
+        # by that dedicated feed)
+        excluding_feed = dataclasses.replace(feed, excluded_operators=("2e",))
+        with patch.dict(FEEDS, multitest2=excluding_feed):
+            call_command("import_gtfs_feed", "multitest2", force=True)
+
+        self.assertTrue(Operator.objects.filter(noc="2e").exists())
+        self.assertFalse(
+            Service.objects.filter(operator__noc="2e", current=True).exists()
+        )
+        self.assertFalse(Trip.objects.filter(operator__noc="2e").exists())
+
+        # "DE1" is unaffected
+        self.assertTrue(
+            Service.objects.filter(operator__noc="DE1", current=True).exists()
+        )
+
+    def test_included_operators_is_the_opposite_of_excluded_operators(self):
+        # included_operators=("DE1",) should behave exactly like
+        # excluded_operators=("2e",) on this fixture
+        feed = GTFSFeed(
+            source_name="Multi Operator Test 3",
+            noc="MULTITEST3",
+            timezone="Europe/Berlin",
+            static_path="multi_operator_gtfs.zip",
+            stop_id_prefix="mt3-",
+            multi_operator=True,
+            included_operators=("DE1",),
+        )
+        with patch.dict(FEEDS, multitest3=feed):
+            call_command("import_gtfs_feed", "multitest3")
+
+        self.assertTrue(Operator.objects.filter(noc="DE1").exists())
+        self.assertFalse(Operator.objects.filter(noc="2e").exists())
+        self.assertEqual(Service.objects.count(), 1)
+        self.assertEqual(Service.objects.get().line_name, "R1")
+
+    def test_cleanup_finds_operator_even_if_the_feeds_agency_id_has_changed(self):
+        # first import, under agency_id "2e" (no exclusion yet)
+        feed = GTFSFeed(
+            source_name="Multi Operator Test 4",
+            noc="MULTITEST4",
+            timezone="Europe/Berlin",
+            static_path="multi_operator_gtfs.zip",
+            stop_id_prefix="mt4-",
+            multi_operator=True,
+        )
+        with patch.dict(FEEDS, multitest4=feed):
+            call_command("import_gtfs_feed", "multitest4")
+
+        operator = Operator.objects.get(noc="2e")
+        self.assertEqual(
+            Service.objects.filter(operator=operator, current=True).count(), 1
+        )
+
+        # same real operator ("MVG"), but the feed now gives it under a
+        # *different* agency_id ("2enew") - e.g. GTFS.de's agency_id for a
+        # given operator isn't stable between releases. excluded_operators
+        # is updated to match the feed's new id, not the Operator's old noc
+        drifted_feed = dataclasses.replace(
+            feed,
+            static_path="multi_operator_gtfs_drifted.zip",
+            excluded_operators=("2enew",),
+        )
+        with patch.dict(FEEDS, multitest4=drifted_feed):
+            call_command("import_gtfs_feed", "multitest4", force=True)
+
+        # the stale Service (still owned by the *original* Operator, noc
+        # "2e") must still get cleaned up, even though "2e" was never
+        # mentioned in this run's excluded_operators
+        operator.refresh_from_db()
+        self.assertEqual(operator.noc, "2e")
+        self.assertFalse(
+            Service.objects.filter(operator=operator, current=True).exists()
+        )
+        # no second Operator got created for the drifted agency_id
+        self.assertFalse(Operator.objects.filter(noc="2enew").exists())
+
+    def test_agency_noc_prefix_avoids_collision_with_another_feed(self):
+        # two unrelated multi_operator feeds whose agency_ids happen to
+        # coincide (e.g. both generated by the same upstream GTFS tooling,
+        # like GTFS.de and GTFS.be) must not end up sharing an Operator just
+        # because they both have agency_id "2e"
+        feed = GTFSFeed(
+            source_name="Multi Operator Test 5",
+            noc="MULTITEST5",
+            timezone="Europe/Berlin",
+            static_path="multi_operator_gtfs.zip",
+            stop_id_prefix="mt5-",
+            multi_operator=True,
+        )
+        with patch.dict(FEEDS, multitest5=feed):
+            call_command("import_gtfs_feed", "multitest5")
+
+        mvg = Operator.objects.get(noc="2e")
+        self.assertEqual(mvg.name, "MVG")
+
+        # a second, unrelated feed also happens to use agency_id "2e", but
+        # for a completely different real operator
+        colliding_feed = dataclasses.replace(
+            feed,
+            source_name="Multi Operator Test 6",
+            static_path="multi_operator_gtfs_collision.zip",
+            stop_id_prefix="mt6-",
+            agency_noc_prefix="be-",
+        )
+        with patch.dict(FEEDS, multitest6=colliding_feed):
+            call_command("import_gtfs_feed", "multitest6")
+
+        # a distinct, namespaced Operator was created - not a reuse of
+        # "2e"'s Operator (MVG)
+        unrelated_operator = Operator.objects.get(noc="be-2e")
+        self.assertEqual(unrelated_operator.name, "Unrelated Real Operator")
+
+        mvg.refresh_from_db()
+        self.assertEqual(mvg.name, "MVG")
+        self.assertFalse(
+            Service.objects.filter(
+                operator=mvg, source__name="Multi Operator Test 6"
+            ).exists()
+        )
 
 
 class TownInStopNameTest(TestCase):

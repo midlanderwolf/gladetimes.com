@@ -15,28 +15,38 @@ from vehicles.utils import redis_client
 logger = logging.getLogger(__name__)
 
 
-def _get_feed():
-    if settings.NTA_API_KEY:
-        if not redis_client.set("ntaie_lock", 1, ex=60, nx=True):
-            return
-        url = "https://api.nationaltransport.ie/gtfsr/v2/TripUpdates"
-        try:
-            response = requests.get(
-                url,
-                headers={"x-api-key": settings.NTA_API_KEY},
-                timeout=10,
-            )
-            response.raise_for_status()
-        except requests.RequestException:
-            logger.exception("error fetching NTA GTFS-R feed")
-            return
-        feed = gtfs_realtime_pb2.FeedMessage()
-        feed.ParseFromString(response.content)
-        return feed
+def _get_feed(lock_key, url, headers=None):
+    # a Redis lock, rather than a periodic background process, since these
+    # feeds are only used for departures board predictions (no vehicle
+    # positions to track), so it's not worth running one continuously - the
+    # lock just stops concurrent requests all fetching it at once
+    if not redis_client.set(lock_key, 1, ex=60, nx=True):
+        return
+    try:
+        response = requests.get(
+            url, headers={"User-Agent": "bustimes.org"} | (headers or {}), timeout=10
+        )
+        response.raise_for_status()
+    except requests.RequestException:
+        logger.exception(f"error fetching GTFS-R feed {url}")
+        return
+    feed = gtfs_realtime_pb2.FeedMessage()
+    feed.ParseFromString(response.content)
+    return feed
 
 
 def get_trip_updates(feed_name) -> dict | None:
-    if feed_name == "ntaie" and (feed := _get_feed()):
+    feed = None
+    if feed_name == "ntaie" and settings.NTA_API_KEY:
+        feed = _get_feed(
+            "ntaie_lock",
+            "https://api.nationaltransport.ie/gtfsr/v2/TripUpdates",
+            {"x-api-key": settings.NTA_API_KEY},
+        )
+    elif feed_name == "vbb":
+        feed = _get_feed("vbb_lock", "https://production.gtfsrt.vbb.de/data")
+
+    if feed:
         feed = json_format.MessageToDict(feed)
         if "entity" in feed:
             trip_updates = {
@@ -54,6 +64,7 @@ def get_trip_updates(feed_name) -> dict | None:
 FEED_NAMES = {
     "Realtime Transport Operators": "ntaie",
     "FlixBus": "flixbus",
+    "MVG": "mvg",
 } | {feed.source_name: name for name, feed in FEEDS.items() if feed.trip_updates_url}
 
 
