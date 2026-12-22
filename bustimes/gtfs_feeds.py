@@ -246,6 +246,11 @@ FEEDS = {
         stop_id_prefix="nl-",
         multi_operator=True,
         region="NL",
+        # vehicle.vehicle.id is always blank in this feed - every vehicle
+        # from every operator was colliding on code="" (same operator, same
+        # blank code), merging unrelated real buses into one Vehicle row.
+        # vehicle.vehicle.label is reliably populated instead.
+        vehicle_id_prefer_label=True,
     ),
     "tfnsw": GTFSFeed(
         source_name="Transport for NSW",

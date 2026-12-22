@@ -8,7 +8,7 @@ from accounts.models import InvitationOperator, OperatorUser
 from bustimes.models import Garage, Trip, TimetableDataSourceOperator
 from disruptions.models import ConsequenceOperator
 from fares.models import DataSetOperator, TariffOperator
-from vehicles.models import Vehicle, VehicleCode
+from vehicles.models import Vehicle, VehicleCode, VehicleRevision
 
 from ...models import (
     DataSource,
@@ -19,6 +19,7 @@ from ...models import (
     OperatorRegion,
     OperatorSibling,
     ServiceOperator,
+    SIRISourceOperator,
 )
 
 # (model, other fields) for each through model linking something to an Operator,
@@ -29,6 +30,7 @@ THROUGH_MODELS = [
     (OperatorPaymentMethod, ("paymentmethod",)),
     (OperatorCode, ("code", "source")),
     (ServiceOperator, ("service",)),
+    (SIRISourceOperator, ("sirisource",)),
     (TimetableDataSourceOperator, ("timetabledatasource",)),
     (DataSetOperator, ("dataset",)),
     (TariffOperator, ("tariff",)),
@@ -38,20 +40,48 @@ THROUGH_MODELS = [
 ]
 
 
+def operator_weight(operator):
+    """A rough signal of how much real data an Operator has attached to it,
+    used to pick which of several same-named duplicates to keep when merging
+    by --name (Operator.noc is its primary key and has no reliable creation
+    order to fall back on, since it often comes straight from an unstable
+    upstream feed id - e.g. GTFS.de's agency_id, which can change between
+    releases and leave behind several Operator rows with the same name)"""
+    return (
+        Vehicle.objects.filter(operator=operator).count()
+        + ServiceOperator.objects.filter(operator=operator).count()
+        + Trip.objects.filter(operator=operator).count()
+    )
+
+
 class Command(BaseCommand):
     """Merges one or more operators into another operator,
     moving across their services, vehicles, trips, codes etc,
     then deleting the merged-away operators
     (preserving their old slugs as redirects to the surviving operator,
-    the same way ServiceAdmin.merge preserves old service slugs)"""
+    the same way ServiceAdmin.merge preserves old service slugs).
+
+    Either give explicit NOCs (sources... --into TARGET), or pass --name to
+    merge every Operator sharing that exact name instead - e.g. several
+    "DB Regio AG Nordost" rows left behind by GTFS.de's agency_id drifting
+    between releases. In --name mode the operator with the most vehicles/
+    services/trips attached is kept automatically."""
 
     help = __doc__
 
     def add_arguments(self, parser):
         parser.add_argument(
-            "sources", nargs="+", help="NOC(s) of the operator(s) to merge away"
+            "sources", nargs="*", help="NOC(s) of the operator(s) to merge away"
         )
-        parser.add_argument("--into", required=True, help="NOC of the surviving operator")
+        parser.add_argument("--into", help="NOC of the surviving operator")
+        parser.add_argument(
+            "--name",
+            help=(
+                "instead of giving NOCs, merge every Operator with this exact "
+                "name (case-insensitive) - the one with the most linked data "
+                "is kept, the rest are merged into it"
+            ),
+        )
         parser.add_argument(
             "--dry-run",
             action="store_true",
@@ -111,20 +141,39 @@ class Command(BaseCommand):
         )
 
     @transaction.atomic
-    def handle(self, sources, into, dry_run, force, **options):
-        try:
-            target = Operator.objects.get(noc=into)
-        except Operator.DoesNotExist:
-            raise CommandError(f"no operator with noc {into!r}")
+    def handle(self, sources, into, name, dry_run, force, **options):
+        if name:
+            if sources or into:
+                raise CommandError("--name cannot be combined with NOCs or --into")
+            matches = list(Operator.objects.filter(name__iexact=name))
+            if len(matches) < 2:
+                raise CommandError(
+                    f"found {len(matches)} operator(s) named {name!r} - nothing to merge"
+                )
+            target = max(matches, key=operator_weight)
+            sources = [operator for operator in matches if operator.noc != target.noc]
+            self.stdout.write(
+                f"found {len(matches)} operators named {name!r}; "
+                f"keeping {target!r} (most linked data)"
+            )
+        else:
+            if not sources:
+                raise CommandError("provide NOC(s) to merge away, or --name")
+            if not into:
+                raise CommandError("--into is required unless --name is given")
+            try:
+                target = Operator.objects.get(noc=into)
+            except Operator.DoesNotExist:
+                raise CommandError(f"no operator with noc {into!r}")
 
-        if into in sources:
-            raise CommandError("--into operator cannot also be a source operator")
+            if into in sources:
+                raise CommandError("--into operator cannot also be a source operator")
 
-        source_nocs = sources
-        sources = list(Operator.objects.filter(noc__in=source_nocs))
-        missing = set(source_nocs) - {operator.noc for operator in sources}
-        if missing:
-            raise CommandError(f"no operator(s) with noc {missing!r}")
+            source_nocs = sources
+            sources = list(Operator.objects.filter(noc__in=source_nocs))
+            missing = set(source_nocs) - {operator.noc for operator in sources}
+            if missing:
+                raise CommandError(f"no operator(s) with noc {missing!r}")
 
         slug_source, _ = DataSource.objects.get_or_create(name="slug")
         source_descriptions = [repr(source) for source in sources]
@@ -185,6 +234,24 @@ class Command(BaseCommand):
             # straightforward foreign keys - no uniqueness constraints to worry about
             Trip.objects.filter(operator=source).update(operator=target)
             Garage.objects.filter(operator=source).update(operator=target)
+            VehicleRevision.objects.filter(from_operator=source).update(
+                from_operator=target
+            )
+
+            # to_operator has a unique (vehicle, to_operator) constraint while
+            # pending=True, so a pending revision might collide with one the
+            # target is already pending for the same vehicle
+            dup_pending = Exists(
+                VehicleRevision.objects.filter(
+                    vehicle=OuterRef("vehicle"), to_operator=target, pending=True
+                )
+            )
+            VehicleRevision.objects.filter(to_operator=source, pending=True).filter(
+                ~dup_pending
+            ).update(to_operator=target)
+            VehicleRevision.objects.filter(to_operator=source).exclude(
+                pending=True
+            ).update(to_operator=target)
 
             # preserve the old operator's slug as a redirect to the target
             if source.slug and not OperatorCode.objects.filter(

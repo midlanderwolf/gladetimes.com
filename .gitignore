@@ -30,3 +30,4 @@ busstops/management/commands/delete_german_operators.py
 config/approved_discord_ids.txt
 vehicles/management/tests/test_merge_duplicate_tfnsw_vehicles.py
 vehicles/management/commands/merge_duplicate_tfnsw_vehicles.py
+busstops/management/tests/test_merge_operators.py
