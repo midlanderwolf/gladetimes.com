@@ -8,8 +8,8 @@ from django.db import connection
 
 logger = logging.getLogger(__name__)
 
-JG = "<@813528710404898817>"
-JG_SUBSCRIPTIONS = ("sndr", "obus", "fecs", "kctb", "simo", "lynx")
+JG = "<@1238439672708075520>" # changed to gladegoober because jg has no relation to this project
+JG_SUBSCRIPTIONS = ("nctr","tbtn","kbus")
 
 # Discord message length limit
 MAX_LENGTH = 2000
