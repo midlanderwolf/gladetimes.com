@@ -118,10 +118,15 @@ class Command(GTFSRCommand):
         self.url = self.feed.vehicle_positions_url
         self.session.headers["User-Agent"] = "bustimes.org"
         if self.feed.api_key_setting:
-            header = self.feed.api_key_header or "Authorization"
-            self.session.headers[header] = getattr(
-                settings, self.feed.api_key_setting
-            )
+            api_key = getattr(settings, self.feed.api_key_setting)
+            if self.feed.api_key_param:
+                # requests.Session.params are merged into every request
+                # made through this session, including the separate
+                # trip_updates_url request in get_items()
+                self.session.params[self.feed.api_key_param] = api_key
+            else:
+                header = self.feed.api_key_header or "Authorization"
+                self.session.headers[header] = api_key
         if self.feed.multi_operator:
             # there's no single Operator for a multi_operator feed - each
             # vehicle's operator is looked up (by route) in get_vehicle
@@ -197,11 +202,13 @@ class Command(GTFSRCommand):
         operator = self.operator
         if operator is None and item.vehicle.trip.route_id:
             operator = self.get_operator(item.vehicle.trip.route_id)
+        if self.feed.fleet_code_prefer_id:
+            fleet_code = vehicle_code
+        else:
+            fleet_code = item.vehicle.vehicle.label.strip() or vehicle_code
         return Vehicle.objects.get_or_create(
             {
-                "fleet_code": (item.vehicle.vehicle.label.strip() or vehicle_code)[
-                    :24
-                ],
+                "fleet_code": fleet_code[:24],
                 "reg": item.vehicle.vehicle.license_plate.replace(" ", "")[:24],
             },
             operator=operator,

@@ -13,6 +13,13 @@ class GTFSFeed:
     # server) - DATA_DIR is gitignored, so files placed there are never
     # committed. Used instead of static_url.
     static_path: str = ""
+    # additional static_url(s) whose agency/stops/routes/trips/stop_times/
+    # calendar(_dates)/shapes get merged into the main static_url/static_path
+    # feed before import - e.g. an agency that publishes a normal schedule
+    # file plus separate small override files for specific dates (ids shared
+    # with the main file, like agency/stop/route, are only kept once; trips/
+    # stop_times/calendar(_dates) are just concatenated)
+    extra_static_urls: tuple = ()
     vehicle_positions_url: str = ""
     trip_updates_url: str = ""
     alerts_url: str = ""
@@ -22,6 +29,10 @@ class GTFSFeed:
     # header (see api_key_header) when fetching vehicle_positions_url
     api_key_setting: str = ""
     api_key_header: str = ""
+    # some feeds (e.g. MTA Bus Time) instead want the API key as a URL
+    # query string parameter - set this to that parameter's name (e.g.
+    # "key") instead of using api_key_header
+    api_key_param: str = ""
     multi_operator: bool = False  # import/track one Operator per agency in
     # agency.txt (keyed by agency_noc, or agency_id if blank), instead of a
     # single Operator keyed by `noc`
@@ -48,10 +59,23 @@ class GTFSFeed:
     skip_alert_headers: tuple = ()
     town_in_stop_names: bool = False  # e.g. "VALOGNES Le Gravier"
     stop_ids_are_uuids: bool = False  # strip dashes so atco_code fits in 36 chars
+    # prefix to strip from the feed's own stop_id (when present) before
+    # applying stop_id_prefix - e.g. a feed whose stop_id is already
+    # namespaced with something like "IDFM:" so keeping both that and our
+    # own stop_id_prefix would make atco_code overflow its 36-char limit
+    strip_stop_id_prefix: str = ""
     # ignore the feed's route_long_name and always derive it from the first
     # and last stop names of a representative trip (e.g. for feeds whose
     # route_long_name is unhelpful, like headcodes)
     overwrite_route_long_name: bool = False
+    # the static feed's own trip_id is "<schedule rating>_<rest>" (e.g. NYCT
+    # subway's "AFA26GEN-1038-Sunday-00_116500_1..N03R"), but its GTFS-RT
+    # feed only ever gives "<rest>" (e.g. "116500_1..N03R") - strips
+    # everything up to and including the first "_" from ticket_machine_code
+    # (used to match trips against GTFS-RT trip_update.trip.trip_id) so RT
+    # matching works; vehicle_journey_code (used to dedupe trips across
+    # re-imports) keeps the feed's real, full trip_id
+    trip_id_strip_schedule_prefix: bool = False
     # extra intermediate certificate(s) (paths relative to bustimes/certs/)
     # to trust, for servers that fail to send their full certificate chain
     extra_ca_certs: tuple = ()
@@ -59,6 +83,12 @@ class GTFSFeed:
     # (e.g. it changes every trip), but vehicle.vehicle.label is - prefer
     # label (falling back to id when label is blank) for vehicle identity
     vehicle_id_prefer_label: bool = False
+    # the fleet number shown on the site (Vehicle.fleet_code) always
+    # prefers vehicle.vehicle.label over vehicle.vehicle.id (falling back
+    # to id only when label is blank) - but some feeds put something other
+    # than a fleet number in label (e.g. ztmpoznan puts a route/brigade
+    # code there), so this skips label entirely and always uses id instead
+    fleet_code_prefer_id: bool = False
 
 
 FEEDS = {
@@ -111,6 +141,86 @@ FEEDS = {
         stop_id_prefix="go metro-",
         vehicle_code_scheme="GM",
     ),
+    "mta-subway": GTFSFeed(
+        source_name="MTA Subway",
+        noc="MTASUBWAY",
+        timezone="America/New_York",
+        static_url="https://rrgtfsfeeds.s3.amazonaws.com/gtfs_subway.zip",
+        # NYCT subway trains have no GPS - their GTFS-RT only carries
+        # trip_update (station-arrival prediction) entities, never a
+        # vehicle.position, so import_gtfsr_feed (which needs a position to
+        # plot a vehicle on the map) will always see 0 items for these. The
+        # arrival predictions are still useful for departure boards though -
+        # see departures/gtfsr.py's get_trip_updates(). MTA splits the feed
+        # by line group (nyct/gtfs-ace, -bdfm, -g, -jz, -l, -nqrw, -si) but
+        # there's no point adding those while nothing but the map consumes
+        # vehicle_positions_url.
+        trip_updates_url="https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/nyct%2Fgtfs",
+        # covers all modes (subway/LIRR/Metro-North/bus) - also set on
+        # mta-lirr/mta-mnr/mta-bus below, each of which only matches the
+        # entities relevant to its own routes/trips
+        alerts_url="https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/camsys%2Fall-alerts",
+        stop_id_prefix="mta-subway-",
+        trip_id_strip_schedule_prefix=True,
+        region="US",
+    ),
+    "mta-lirr": GTFSFeed(
+        source_name="LIRR",
+        noc="MTALIRR",
+        timezone="America/New_York",
+        static_url="https://rrgtfsfeeds.s3.amazonaws.com/gtfslirr.zip",
+        vehicle_positions_url="https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/lirr%2Fgtfs-lirr",
+        trip_updates_url="https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/lirr%2Fgtfs-lirr",
+        alerts_url="https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/camsys%2Fall-alerts",
+        stop_id_prefix="mta-lirr-",
+        region="US",
+    ),
+    "mta-mnr": GTFSFeed(
+        source_name="Metro-North",
+        noc="MTAMNR",
+        timezone="America/New_York",
+        static_url="https://rrgtfsfeeds.s3.amazonaws.com/gtfsmnr.zip",
+        vehicle_positions_url="https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/mnr%2Fgtfs-mnr",
+        trip_updates_url="https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/mnr%2Fgtfs-mnr",
+        alerts_url="https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/camsys%2Fall-alerts",
+        stop_id_prefix="mta-mnr-",
+        region="US",
+    ),
+    "mta-bus": GTFSFeed(
+        source_name="MTA Bus",
+        noc="MTABUS",
+        timezone="America/New_York",
+        # one static feed per borough plus MTA Bus Company - merged into one
+        # feed since they share the same two agencies (MTA NYCT/MTABC) and
+        # some routes cross borough boundaries
+        static_url="https://rrgtfsfeeds.s3.amazonaws.com/gtfs_bx.zip",
+        extra_static_urls=(
+            "https://rrgtfsfeeds.s3.amazonaws.com/gtfs_b.zip",
+            "https://rrgtfsfeeds.s3.amazonaws.com/gtfs_m.zip",
+            "https://rrgtfsfeeds.s3.amazonaws.com/gtfs_q.zip",
+            "https://rrgtfsfeeds.s3.amazonaws.com/gtfs_si.zip",
+            "https://rrgtfsfeeds.s3.amazonaws.com/gtfs_busco.zip",
+        ),
+        alerts_url="https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/camsys%2Fall-alerts",
+        stop_id_prefix="mta-bus-",
+        multi_operator=True,
+        region="US",
+    ),
+    "mta-bus-rt": GTFSFeed(
+        source_name="MTA Bus",
+        noc="MTABUS",
+        timezone="America/New_York",
+        vehicle_positions_url="https://gtfsrt.prod.obanyc.com/vehiclePositions",
+        trip_updates_url="https://gtfsrt.prod.obanyc.com/tripUpdates",
+        stop_id_prefix="mta-bus-",
+        multi_operator=True,
+        region="US",
+        # sent as a "key" query string parameter, not a header - works
+        # without it as of late 2026, but send it anyway in case that
+        # changes back (get a free one at https://register.developer.obanyc.com/)
+        api_key_setting="MTA_BUSTIME_API_KEY",
+        api_key_param="key",
+    ),
     "hsl": GTFSFeed(
         source_name="HSL",
         noc="HSL",
@@ -129,6 +239,50 @@ FEEDS = {
         vehicle_positions_url="https://mkuran.pl/gtfs/warsaw/vehicles.pb",
         alerts_url="https://mkuran.pl/gtfs/warsaw/alerts.pb",
         stop_id_prefix="ztm-",
+        vehicle_id_prefer_label=True,
+    ),
+    "ztmpoznan": GTFSFeed(
+        source_name="ZTM Poznan",
+        noc="ZTMP",
+        timezone="Europe/Warsaw",
+        static_url="https://www.ztm.poznan.pl/pl/dla-deweloperow/getGTFSFile",
+        extra_static_urls=(
+            "https://www.ztm.poznan.pl/pl/dla-deweloperow/getGTFSFile?file=20261225_20261225.zip",
+            "https://www.ztm.poznan.pl/pl/dla-deweloperow/getGTFSFile?file=20261226_20261224.zip",
+        ),
+        vehicle_positions_url="https://www.ztm.poznan.pl/pl/dla-deweloperow/getGtfsRtFile/?file=vehicle_positions.pb",
+        trip_updates_url="https://www.ztm.poznan.pl/pl/dla-deweloperow/getGtfsRtFile/?file=trip_updates.pb",
+        stop_id_prefix="ztm-",
+        multi_operator=True,
+        # vehicle.vehicle.label here isn't a fleet number - always use id
+        fleet_code_prefer_id=True,
+        # ztmpoznan's agency_id is an unprefixed small integer (2, 4, 5, 6,
+        # 7, 8, 9, 10, 11, 12, 15 - see agency.txt) that collides with both
+        # the "germany" and "belgium" feeds' agency_ids - without this,
+        # ztmpoznan silently reuses one of their Operators (e.g. agency_id
+        # "2" is MPK Poznań here, but Regionalbus Leipzig GmbH in germany)
+        agency_noc_prefix="ztmp-",
+        region="PL",
+        # vehicle_id_prefer_label=True,
+    ),
+    "paris": GTFSFeed(
+        source_name="transport.data.gouv.fr",
+        noc="ILDEFRANCE",
+        timezone="Europe/Paris",
+        # the old opendata.itoworld.com mirror now 403s behind Cloudflare -
+        # this is Île-de-France Mobilités' own GTFS, via the stable
+        # data.gouv.fr resource url (redirects to
+        # eu.ftp.opendatasoft.com/stif/GTFS/IDFM-gtfs.zip)
+        static_url="https://www.data.gouv.fr/api/1/datasets/r/d34a4b53-5d6d-41b5-9cd9-bb738637b7e9",
+        stop_id_prefix="fr-",
+        # stop_id is often already namespaced e.g.
+        # "IDFM:monomodalStopPlace:462394_30_36" (36 chars - the max
+        # atco_code allows) - strip that so our own "fr-" prefix doesn't
+        # push it over the limit
+        strip_stop_id_prefix="IDFM:",
+        multi_operator=True,
+        overwrite_route_long_name=True,
+        region="FR",
     ),
     # "hongkong": GTFSFeed(
     #     source_name="data.gov.hk",
@@ -181,6 +335,29 @@ FEEDS = {
         # titsa.com's server doesn't send its intermediate certificate
         extra_ca_certs=("titsa_intermediate.pem",),
     ),
+    "zet": GTFSFeed(
+        source_name="ZET",
+        noc="ZET",
+        timezone="Europe/Zagreb",
+        static_url="https://zet.hr/gtfs-scheduled/latest",
+        vehicle_positions_url="https://zet.hr/gtfs-rt-protobuf",
+        stop_id_prefix="zet-",
+        region="HR",
+        vehicle_code_scheme="ZET",
+    ),
+    "nantes-fr": GTFSFeed(
+        source_name="Nantes",
+        noc="NANTES",
+        timezone="Europe/Paris",
+        static_url="https://www.data.gouv.fr/api/1/datasets/r/65bdd7e4-a8e7-4a54-893a-808e71c34d68",
+        # vehicle-positions is listed as "unavailable" in this feed's own index
+        trip_updates_url="https://api.okina.fr/gateway/semgtfsrt/realtime/trip-updates/NAOLIBORG",
+        alerts_url="https://api.okina.fr/gateway/semgtfsrt/realtime/alerts/NAOLIBORG",
+        stop_id_prefix="fr-",
+        region="FR",
+        vehicle_code_scheme="NANTES",
+    ),
+
     "vitoria": GTFSFeed(
         source_name="Vitoria-Gasteiz",
         noc="VITORIA",
@@ -191,7 +368,7 @@ FEEDS = {
         overwrite_route_long_name=True,
     ),
     "germany": GTFSFeed(
-        source_name="GTFS.de Timetables",
+        source_name="GTFS.de",
         noc="GERMANY",
         timezone="Europe/Berlin",
         static_url="https://download.gtfs.de/germany/free/latest.zip",
@@ -233,6 +410,7 @@ FEEDS = {
         alerts_url="https://data.gtfs.be/rt/belgium/alerts.pb",
         stop_id_prefix="be-",
         multi_operator=True,
+        agency_noc_prefix="be-",
         region="BE",
     ),
     "netherlands": GTFSFeed(
@@ -266,31 +444,31 @@ FEEDS = {
         api_key_setting="TFNSW_API_KEY",
         vehicle_id_prefer_label=True,
     ),
-    "tfnsw-trains": GTFSFeed(
-        source_name="Transport for NSW",
-        noc="TFNSW",
-        operator_name="Sydney Trains",
-        timezone="Australia/Sydney",
-        multi_operator=True,
-        vehicle_positions_url="https://api.transport.nsw.gov.au/v2/gtfs/vehiclepos/sydneytrains",
-        trip_updates_url="https://api.transport.nsw.gov.au/v2/gtfs/realtime/sydneytrains",
-        stop_id_prefix="tfnsw-",
-        region="AU",
-        api_key_setting="TFNSW_API_KEY",
+    # "tfnsw-trains": GTFSFeed(
+    #     source_name="Transport for NSW",
+    #     noc="TFNSW",
+    #     operator_name="Sydney Trains",
+    #     timezone="Australia/Sydney",
+    #     multi_operator=True,
+    #     vehicle_positions_url="https://api.transport.nsw.gov.au/v2/gtfs/vehiclepos/sydneytrains",
+    #     trip_updates_url="https://api.transport.nsw.gov.au/v2/gtfs/realtime/sydneytrains",
+    #     stop_id_prefix="tfnsw-",
+    #     region="AU",
+    #     api_key_setting="TFNSW_API_KEY",
         
-    ),
-    "tfnsw-metro": GTFSFeed(
-        source_name="Transport for NSW",
-        noc="TFNSW",
-        operator_name="Sydney Metro",
-        timezone="Australia/Sydney",
-        multi_operator=True,
-        vehicle_positions_url="https://api.transport.nsw.gov.au/v2/gtfs/vehiclepos/metro",
-        trip_updates_url="https://api.transport.nsw.gov.au/v2/gtfs/realtime/metro",
-        stop_id_prefix="tfnsw-",
-        region="AU",
-        api_key_setting="TFNSW_API_KEY",
-    ),
+    # ),
+    # "tfnsw-metro": GTFSFeed(
+    #     source_name="Transport for NSW",
+    #     noc="TFNSW",
+    #     operator_name="Sydney Metro",
+    #     timezone="Australia/Sydney",
+    #     multi_operator=True,
+    #     vehicle_positions_url="https://api.transport.nsw.gov.au/v2/gtfs/vehiclepos/metro",
+    #     trip_updates_url="https://api.transport.nsw.gov.au/v2/gtfs/realtime/metro",
+    #     stop_id_prefix="tfnsw-",
+    #     region="AU",
+    #     api_key_setting="TFNSW_API_KEY",
+    # ),
     "tfnsw-lightrail-innerwest": GTFSFeed(
         source_name="Transport for NSW",
         noc="TFNSW",

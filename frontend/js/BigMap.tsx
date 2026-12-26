@@ -99,7 +99,7 @@ function shouldShowStops(zoom?: number) {
 }
 
 function shouldShowVehicles(zoom?: number) {
-  return zoom && zoom >= 6;
+  return zoom && zoom >= 0;
 }
 
 export enum MapMode {

@@ -45,6 +45,10 @@ def get_trip_updates(feed_name) -> dict | None:
         )
     elif feed_name == "vbb":
         feed = _get_feed("vbb_lock", "https://production.gtfsrt.vbb.de/data")
+    elif feed_name == "nantes-fr":
+        feed = _get_feed("nantes_fr_lock", FEEDS["nantes-fr"].trip_updates_url)
+    elif feed_name == "mta-subway":
+        feed = _get_feed("mta_subway_lock", FEEDS["mta-subway"].trip_updates_url)
 
     if feed:
         feed = json_format.MessageToDict(feed)
@@ -52,7 +56,9 @@ def get_trip_updates(feed_name) -> dict | None:
             trip_updates = {
                 entity["tripUpdate"]["trip"]["tripId"]: entity["tripUpdate"]
                 for entity in feed["entity"]
-                if "tripId" in entity["tripUpdate"]["trip"]
+                # MTA subway's feed also has vehicle-only entities with no
+                # tripUpdate at all alongside the trip_update ones
+                if "tripUpdate" in entity and "tripId" in entity["tripUpdate"]["trip"]
             }
             cache.set(
                 f"{feed_name}_trip_updates", trip_updates, 300

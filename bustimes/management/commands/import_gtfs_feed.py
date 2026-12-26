@@ -14,7 +14,7 @@ from tqdm import tqdm
 
 from busstops.models import DataSource, Operator, Service, ServiceColour, StopPoint
 
-from ...download_utils import download_if_modified
+from ...download_utils import download, download_if_modified
 from ...gtfs_feeds import FEEDS
 from ...gtfs_utils import (
     MODES,
@@ -25,6 +25,7 @@ from ...gtfs_utils import (
     get_first_and_last_stop_times,
     get_operators,
     get_str,
+    merge_feed,
     resolve_existing_operators,
     save_trips,
     set_stop_time_defaults,
@@ -93,6 +94,7 @@ class Command(BaseCommand):
         self.handle_feed(feed, force)
 
     def handle_feed(self, feed, force):
+        feed_name = feed
         feed_config = FEEDS[feed]
         prefix = feed_config.stop_id_prefix
         timezone = feed_config.timezone
@@ -126,6 +128,16 @@ class Command(BaseCommand):
             # for, which pandas then infers per chunk
             warnings.filterwarnings("ignore", category=pd.errors.DtypeWarning)
             feed = gtfs_kit.read_feed(path, dist_units="km")
+
+        for i, extra_url in enumerate(feed_config.extra_static_urls):
+            extra_path = settings.DATA_DIR / Path(f"{feed_name}_gtfs_extra{i}.zip")
+            download(extra_path, extra_url)
+            logger.info(f"merging {extra_url}")
+            with warnings.catch_warnings():
+                warnings.filterwarnings("ignore", category=pd.errors.DtypeWarning)
+                extra_feed = gtfs_kit.read_feed(extra_path, dist_units="km")
+            feed = merge_feed(feed, extra_feed)
+
         if "location_type" in feed.stops:
             # not stations, entrances etc
             feed.stops = feed.stops[feed.stops.location_type.fillna(0) == 0]
@@ -232,6 +244,10 @@ class Command(BaseCommand):
             stop_id = stop.stop_id
             if feed_config.stop_ids_are_uuids:
                 stop_id = stop_id.replace("-", "")
+            if feed_config.strip_stop_id_prefix and stop_id.startswith(
+                feed_config.strip_stop_id_prefix
+            ):
+                stop_id = stop_id[len(feed_config.strip_stop_id_prefix) :]
             stop_point = StopPoint(
                 atco_code=f"{prefix}{stop_id}",
                 common_name=stop.stop_name,
@@ -353,11 +369,14 @@ class Command(BaseCommand):
             route_trip_ids.setdefault(row.route_id, row.trip_id)
             headsign = get_str(row, "trip_headsign").removeprefix(f"{route.line_name} ")
             direction_id = getattr(row, "direction_id", None)
+            ticket_machine_code = row.trip_id
+            if feed_config.trip_id_strip_schedule_prefix and "_" in ticket_machine_code:
+                ticket_machine_code = ticket_machine_code.split("_", 1)[1]
             trip = Trip(
                 route=route,
                 calendar=calendars[row.service_id],
                 inbound=pd.notna(direction_id) and direction_id == 1,
-                ticket_machine_code=row.trip_id,
+                ticket_machine_code=ticket_machine_code,
                 vehicle_journey_code=row.trip_id,
                 block=re.sub(
                     r"^\d{4}-\d{2}-\d{2}:", "", get_str(row, "block_id", None) or ""

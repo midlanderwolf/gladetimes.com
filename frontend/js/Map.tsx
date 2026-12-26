@@ -65,9 +65,9 @@ export const routeStopCircleStyle = (darkMode: boolean): LayerProps => ({
   filter: ["!", hasBearing],
   paint: {
     "circle-radius": 3,
-    "circle-color": darkMode ? "#424242" : "#fff",
+    "circle-color": darkMode ? "#270641" : "#C245D2",
     "circle-stroke-width": 2.25,
-    "circle-stroke-color": darkMode ? "#d6d6d6" : "#666",
+    "circle-stroke-color": darkMode ? "#C245D2" : "#270641",
   },
 });
 

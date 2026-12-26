@@ -311,6 +311,43 @@ def get_seconds(time) -> int | None:
     return int(parse_duration(time).total_seconds()) if time is not None else None
 
 
+def merge_feed(
+    feed: gtfs_kit.feed.Feed, extra_feed: gtfs_kit.feed.Feed
+) -> gtfs_kit.feed.Feed:
+    """Merge another GTFS feed's agency/stops/routes/trips/stop_times/
+    calendar(_dates)/shapes into `feed` (in place), for an agency that
+    publishes separate zip files that need combining, e.g. a normal schedule
+    file plus small override files for specific dates. Rows that appear in
+    both files (matched by agency_id/stop_id/route_id) are only kept once;
+    trips/stop_times/calendar(_dates) are just concatenated, deduplicated by
+    their own natural key, since an override file's trips/services have
+    their own distinct ids.
+    """
+
+    def combine(a, b, subset):
+        if a is None:
+            return b
+        if b is None:
+            return a
+        return pd.concat([a, b], ignore_index=True).drop_duplicates(subset)
+
+    feed.agency = combine(feed.agency, extra_feed.agency, "agency_id")
+    feed.stops = combine(feed.stops, extra_feed.stops, "stop_id")
+    feed.routes = combine(feed.routes, extra_feed.routes, "route_id")
+    feed.trips = combine(feed.trips, extra_feed.trips, "trip_id")
+    feed.stop_times = combine(
+        feed.stop_times, extra_feed.stop_times, ["trip_id", "stop_sequence"]
+    )
+    feed.calendar = combine(feed.calendar, extra_feed.calendar, "service_id")
+    feed.calendar_dates = combine(
+        feed.calendar_dates, extra_feed.calendar_dates, ["service_id", "date"]
+    )
+    feed.shapes = combine(
+        feed.shapes, extra_feed.shapes, ["shape_id", "shape_pt_sequence"]
+    )
+    return feed
+
+
 def set_stop_time_defaults(feed: gtfs_kit.feed.Feed) -> None:
     defaults = {"pickup_type": 0, "drop_off_type": 0, "timepoint": 1}
     for column, default in defaults.items():
