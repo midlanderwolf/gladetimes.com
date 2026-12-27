@@ -1,3 +1,4 @@
+import re
 from dataclasses import dataclass
 
 
@@ -89,6 +90,17 @@ class GTFSFeed:
     # than a fleet number in label (e.g. ztmpoznan puts a route/brigade
     # code there), so this skips label entirely and always uses id instead
     fleet_code_prefer_id: bool = False
+    # some feeds' route_short_name is only unique within some smaller area,
+    # not across the whole feed - e.g. De Lijn publishes a separate "line 1"
+    # for several unrelated towns, each with its own route_id but the same
+    # route_short_name, so grouping routes into Services by (operator,
+    # route_short_name) alone would wrongly merge all of those unrelated
+    # lines into one giant, slow-loading Service. When set, this regex is
+    # matched against each row's route_id, and group(1) (e.g. route_id with
+    # a trailing direction digit stripped) is used, instead of
+    # route_short_name, to decide which routes belong to the same Service -
+    # route_short_name is still used as the Service's displayed line_name
+    route_group_regex: re.Pattern | None = None
 
 
 FEEDS = {
@@ -400,19 +412,86 @@ FEEDS = {
         region="DE",
         overwrite_route_long_name=True,
     ),
-    "belgium": GTFSFeed(
-        source_name="GTFS.be",
-        noc="BELGIUM",
-        timezone="Europe/Brussels",
-        static_url="https://data.gtfs.be/belgium/gtfs/be-gtfs.zip",
-        vehicle_positions_url="https://data.gtfs.be/rt/belgium/vehiclepositions.pb",
-        trip_updates_url="https://data.gtfs.be/rt/belgium/tripupdates.pb",
-        alerts_url="https://data.gtfs.be/rt/belgium/alerts.pb",
-        stop_id_prefix="be-",
-        multi_operator=True,
-        agency_noc_prefix="be-",
-        region="BE",
-    ),
+    # "letec": GTFSFeed(  # TEC (Wallonia) - data.belgianmobility.io
+    #     source_name="data.belgianmobility.io - LETEC",
+    #     noc="LETEC",
+    #     timezone="Europe/Brussels",
+    #     static_url="https://api-management-opendata-production.azure-api.net/api/gtfs/feed/tec/static/",
+    #     vehicle_positions_url="https://data.gtfs.be/rt/tec/vehiclepositions.pb",
+    #     trip_updates_url="https://data.gtfs.be/rt/tec/tripupdates.pb",
+    #     alerts_url="https://data.gtfs.be/rt/tec/alerts.pb",
+    #     # source_name is too long to fit VehicleCode.scheme (max_length=24)
+    #     vehicle_code_scheme="TEC",
+    #     stop_id_prefix="be-",
+    #     multi_operator=True,
+    #     agency_noc_prefix="be-",
+    #     route_group_regex=re.compile(r"^(.+)$"),
+    #     region="BE",
+    # ),
+    # # De Lijn (Flanders) - data.belgianmobility.io. There's no
+    # # vehicle_positions_url - De Lijn doesn't publish one.
+    # "delijn": GTFSFeed(
+    #     source_name="data.belgianmobility.io - De Lijn",
+    #     noc="DELIJN",
+    #     timezone="Europe/Brussels",
+    #     static_url="https://api-management-opendata-production.azure-api.net/api/gtfs/feed/delijn/static/",
+    #     # belgianmobility.io's own rt/ URLs are JSON-encoded GTFS-RT, not
+    #     # protobuf (see "letec" above) - use data.gtfs.be's protobuf
+    #     # republication instead
+    #     trip_updates_url="https://data.gtfs.be/rt/delijn/tripupdates.pb",
+    #     alerts_url="https://data.gtfs.be/rt/delijn/alerts.pb",
+    #     stop_id_prefix="delijn-",
+    #     multi_operator=True,
+    #     agency_noc_prefix="delijn-",
+    #     # route_id is "gr:delijn:<4-digit lijnnummer><direction digit>" -
+    #     # the lijnnummer is what actually identifies a line; route_short_name
+    #     # is only the number shown on the bus, which De Lijn reuses for
+    #     # unrelated lines in different towns (e.g. there's a "line 1" in
+    #     # Antwerp, Turnhout, Mol, Dendermonde, Ronse, Aalst, Leuven... all
+    #     # with different route_ids)
+    #     route_group_regex=re.compile(r"^(.+)[01]$"),
+    #     region="BE",
+    # ),
+    # # STIB-MIVB (Brussels) - data.belgianmobility.io doesn't publish any
+    # # GTFS-RT for STIB itself (only bespoke JSON APIs for waiting
+    # # times/vehicle positions) - but data.gtfs.be republishes trip updates
+    # # for it as protobuf anyway (no vehicle_positions_url or alerts_url
+    # # there though).
+    # "stibmivb": GTFSFeed(
+    #     source_name="data.belgianmobility.io - STIB-MIVB",
+    #     noc="STIBMIVB",
+    #     timezone="Europe/Brussels",
+    #     static_url="https://api-management-opendata-production.azure-api.net/api/gtfs/feed/stibmivb/static/",
+    #     trip_updates_url="https://data.gtfs.be/rt/stib/tripupdates.pb",
+    #     stop_id_prefix="stib-",
+    #     multi_operator=True,
+    #     agency_noc_prefix="stib-",
+    #     region="BE",
+    # ),
+    # # NMBS-SNCB (national rail) - data.belgianmobility.io. No
+    # # vehicle_positions_url - NMBS/SNCB doesn't publish one.
+    # "nmbssncb": GTFSFeed(
+    #     source_name="data.belgianmobility.io - NMBS-SNCB",
+    #     noc="NMBSSNCB",
+    #     timezone="Europe/Brussels",
+    #     static_url="https://api-management-opendata-production.azure-api.net/api/gtfs/feed/nmbssncb/static/",
+    #     # belgianmobility.io's own rt/ URLs are JSON-encoded GTFS-RT, not
+    #     # protobuf (see "letec" above). data.gtfs.be republishes
+    #     # trip-update/ as protobuf, so use that - but it doesn't republish
+    #     # alert/, so that one stays pointed at belgianmobility.io directly
+    #     # and relies on parse_feed's JSON support instead
+    #     trip_updates_url="https://data.gtfs.be/rt/nmbssncb/tripupdates.pb",
+    #     alerts_url="https://api-management-opendata-production.azure-api.net/api/gtfs/feed/nmbssncb/rt/alert/",
+    #     stop_id_prefix="sncb-",
+    #     multi_operator=True,
+    #     agency_noc_prefix="sncb-",
+    #     # route_short_name is a train category (IC, L, P, S8, BUS...), not a
+    #     # line number - route_id (a plain per-corridor number, already
+    #     # covering both directions) is what actually identifies a line, so
+    #     # e.g. "IC" alone is shared by ~280 unrelated corridors
+    #     route_group_regex=re.compile(r"^(.+)$"),
+    #     region="BE",
+    # ),
     "netherlands": GTFSFeed(
         source_name="OVapi",
         noc="NETHERLANDS",

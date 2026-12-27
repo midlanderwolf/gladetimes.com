@@ -1,0 +1,5 @@
+stop_id,stop_name,stop_lat,stop_lon,location_type
+STA,Town A,51.0,4.0,0
+STB,Town B,51.1,4.1,0
+STC,Town C,50.0,5.0,0
+STD,Town D,50.1,5.1,0

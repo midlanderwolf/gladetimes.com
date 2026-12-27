@@ -226,17 +226,37 @@ class Command(BaseCommand):
             )[0]
             operators = {None: operator}
 
+        existing_routes = {
+            route.code: route
+            for route in source.route_set.select_related("service").prefetch_related(
+                "service__operator"
+            )
+        }
         existing_services = {}
-        for operator in operators.values():
-            for service in operator.service_set.all():
-                existing_services[(operator.pk, service.line_name)] = service
-        existing_routes = {route.code: route for route in source.route_set.all()}
+        if feed_config.route_group_regex:
+            # route_short_name isn't a reliable Service identity key for this
+            # feed (see route_group_regex's docstring) - key off whatever
+            # route_group_regex extracted from each existing route's code
+            # instead, so a route whose route_id we've seen before keeps
+            # getting matched to the same Service even if its displayed
+            # line_name has since changed
+            for route in existing_routes.values():
+                if route.service_id is None:
+                    continue
+                if m := feed_config.route_group_regex.match(route.code):
+                    for operator in route.service.operator.all():
+                        existing_services[(operator.pk, m.group(1))] = route.service
+        else:
+            for operator in operators.values():
+                for service in operator.service_set.all():
+                    existing_services[(operator.pk, service.line_name)] = service
         routes = []
 
         # upsert stops
         logger.info("importing stops")
         stops = {}
         new_stops = []
+        stops_by_atco_code_upper = {}
         stop_rows = feed.stops.itertuples()
         if self.show_progress:
             stop_rows = tqdm(stop_rows, desc="stops", total=len(feed.stops))
@@ -248,8 +268,15 @@ class Command(BaseCommand):
                 feed_config.strip_stop_id_prefix
             ):
                 stop_id = stop_id[len(feed_config.strip_stop_id_prefix) :]
+            atco_code = f"{prefix}{stop_id}"
+            # some feeds (e.g. Belgium's TEC) contain distinct stop_ids that
+            # differ only by letter case, which collide with our atco_code
+            # uniqueness (case-insensitive) - treat them as the same stop
+            if existing_stop := stops_by_atco_code_upper.get(atco_code.upper()):
+                stops[stop.stop_id] = existing_stop
+                continue
             stop_point = StopPoint(
-                atco_code=f"{prefix}{stop_id}",
+                atco_code=atco_code,
                 common_name=stop.stop_name,
                 indicator=get_platform_code(stop),
                 active=True,
@@ -262,6 +289,7 @@ class Command(BaseCommand):
             )
             new_stops.append(stop_point)
             stops[stop.stop_id] = stop_point
+            stops_by_atco_code_upper[atco_code.upper()] = stop_point
         for stop in new_stops:
             if feed_config.town_in_stop_names and (
                 match := TOWN_IN_STOP_NAME.fullmatch(stop.common_name)
@@ -305,12 +333,18 @@ class Command(BaseCommand):
 
             line_name = get_str(row, "route_short_name")
             long_name = get_str(row, "route_long_name")
-            services_key = (operator.pk, line_name)
+            if feed_config.route_group_regex and (
+                m := feed_config.route_group_regex.match(row.route_id)
+            ):
+                services_key = (operator.pk, m.group(1))
+            else:
+                services_key = (operator.pk, line_name)
             if services_key in existing_services:
                 service = existing_services[services_key]
             else:
                 service = Service(line_name=line_name)
                 existing_services[services_key] = service
+            service.line_name = line_name
 
             if row.route_id in existing_routes:
                 route = existing_routes[row.route_id]

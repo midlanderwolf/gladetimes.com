@@ -225,7 +225,8 @@ def import_alerts(feed_name: str):
     response.raise_for_status()
     # some feeds (e.g. TfNSW) have entities whose declared length is
     # slightly too short for its contents - parse_feed copes with that
-    message = parse_feed(response.content)
+    # (and with JSON-encoded GTFS-RT, e.g. NMBS/SNCB's alerts)
+    message = parse_feed(response.content, response.headers.get("Content-Type", ""))
 
     source = DataSource.objects.get_or_create(name=feed.source_name)[0]
     operator = Operator.objects.filter(noc=feed.noc).first()
@@ -253,3 +254,8 @@ def gtfsr_alerts():
                 import_alerts(feed_name)
             except requests.RequestException as e:
                 logger.warning(f"{feed_name} alerts: {e}")
+            except Exception:
+                # don't let one feed's bad/unsupported response (e.g. JSON
+                # instead of protobuf) stop every other feed's alerts from
+                # being processed on this run
+                logger.exception(f"{feed_name} alerts")

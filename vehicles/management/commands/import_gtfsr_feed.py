@@ -1,3 +1,4 @@
+import json
 import logging
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -31,13 +32,43 @@ def read_varint(data: bytes, pos: int) -> tuple[int, int]:
         shift += 7
 
 
-def parse_feed(data: bytes):
+def unwrap_protobufjs_longs(value):
+    """Some JSON-encoded GTFS-RT feeds (e.g. data.belgianmobility.io's
+    Belgian feeds) were produced with a protobufjs-based tool that
+    serializes int64 fields (e.g. timestamp) as a protobufjs Long -
+    {"low": ..., "high": ..., "unsigned": ...} - rather than the
+    proto3-standard plain number/decimal string, which trips up
+    json_format.ParseDict. Recursively replace any such dict with the
+    plain int it represents.
+    """
+    if isinstance(value, dict):
+        if value.keys() == {"low", "high", "unsigned"}:
+            return (value["high"] << 32) | (value["low"] & 0xFFFFFFFF)
+        return {k: unwrap_protobufjs_longs(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [unwrap_protobufjs_longs(v) for v in value]
+    return value
+
+
+def parse_feed(data: bytes, content_type: str = ""):
     """Like FeedMessage.ParseFromString, but copes with the occasional entity
     whose declared length is slightly too short for its contents
     (which makes normal parsers reject the whole feed as corrupt - Skopje)
-    by trying slightly longer lengths until the entity parses
+    by trying slightly longer lengths until the entity parses.
+
+    Some feeds (e.g. data.belgianmobility.io's Belgian feeds) publish
+    JSON-encoded GTFS-RT instead of protobuf - pass the response's
+    Content-Type header as content_type to parse those too.
     """
     feed = gtfs_realtime_pb2.FeedMessage()
+    if "json" in content_type:
+        try:
+            parsed = unwrap_protobufjs_longs(json.loads(data))
+            json_format.ParseDict(parsed, feed, ignore_unknown_fields=True)
+        except (ValueError, json_format.ParseError):
+            logger.warning("unparseable JSON feed")
+            feed.Clear()
+        return feed
     try:
         feed.ParseFromString(data)
         return feed
@@ -167,12 +198,16 @@ class Command(GTFSRCommand):
             except requests.RequestException as e:
                 logger.warning(e)
             else:
-                self.cache_trip_updates(parse_feed(response.content))
+                self.cache_trip_updates(
+                    parse_feed(
+                        response.content, response.headers.get("Content-Type", "")
+                    )
+                )
 
         response = self.get_response()
         if response.status_code == 304:  # not modified
             return
-        feed = parse_feed(response.content)
+        feed = parse_feed(response.content, response.headers.get("Content-Type", ""))
         if feed.header.timestamp:
             self.source.datetime = datetime.fromtimestamp(feed.header.timestamp, UTC)
 

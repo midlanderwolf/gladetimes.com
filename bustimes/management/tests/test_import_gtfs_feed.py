@@ -1,6 +1,7 @@
 import dataclasses
 import datetime
 import json
+import re
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -557,6 +558,64 @@ class ExcludedOperatorsTest(TestCase):
             Service.objects.filter(
                 operator=mvg, source__name="Multi Operator Test 6"
             ).exists()
+        )
+
+
+@override_settings(DATA_DIR=FIXTURES_DIR)
+class RouteGroupRegexTest(TestCase):
+    # route_group_gtfs.zip has 2 unrelated lines, both confusingly called
+    # "1" (like De Lijn's real feed, which reuses route_short_names for
+    # unrelated lines in different towns) - each with its own pair of
+    # route_ids for the 2 directions: gr:dl:1001[01] and gr:dl:2001[01]
+    def test_without_route_group_regex_wrongly_merges_unrelated_lines(self):
+        # the default (operator, route_short_name) grouping can't tell these
+        # 2 unrelated lines apart, so they wrongly end up as 1 Service
+        feed = GTFSFeed(
+            source_name="Route Group Test 1",
+            noc="RGTEST1",
+            timezone="Europe/Brussels",
+            static_path="route_group_gtfs.zip",
+            stop_id_prefix="rg1-",
+        )
+        with patch.dict(FEEDS, rgtest1=feed):
+            call_command("import_gtfs_feed", "rgtest1")
+
+        self.assertEqual(Service.objects.count(), 1)
+        service = Service.objects.get()
+        self.assertEqual(service.line_name, "1")
+        self.assertEqual(service.route_set.count(), 4)
+
+    def test_route_group_regex_keeps_unrelated_lines_separate(self):
+        feed = GTFSFeed(
+            source_name="Route Group Test 2",
+            noc="RGTEST2",
+            timezone="Europe/Brussels",
+            static_path="route_group_gtfs.zip",
+            stop_id_prefix="rg2-",
+            route_group_regex=re.compile(r"^(.+)[01]$"),
+        )
+        with patch.dict(FEEDS, rgtest2=feed):
+            call_command("import_gtfs_feed", "rgtest2")
+
+        # 2 Services, both still displayed as line "1" - but each with only
+        # its own pair of (inbound/outbound) routes, not all 4
+        services = Service.objects.order_by("description")
+        self.assertEqual(services.count(), 2)
+        for service in services:
+            self.assertEqual(service.line_name, "1")
+            self.assertEqual(service.route_set.count(), 2)
+        descriptions = {service.description for service in services}
+        self.assertTrue(any("Town A" in d for d in descriptions))
+        self.assertTrue(any("Town C" in d for d in descriptions))
+
+        # reimporting (e.g. a scheduled refresh) keeps matching the same 2
+        # Services, rather than creating new ones each time
+        with patch.dict(FEEDS, rgtest2=feed):
+            call_command("import_gtfs_feed", "rgtest2", force=True)
+        self.assertEqual(Service.objects.count(), 2)
+        self.assertEqual(
+            set(services.values_list("id", flat=True)),
+            set(Service.objects.values_list("id", flat=True)),
         )
 
 

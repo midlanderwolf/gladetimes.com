@@ -660,8 +660,10 @@ class Trip(models.Model):
     route = models.ForeignKey(Route, models.DB_CASCADE, null=True, blank=True)
     inbound = models.BooleanField(default=False)
     journey_pattern = models.CharField(max_length=100, null=True, blank=True)
-    vehicle_journey_code = models.CharField(max_length=100, null=True, blank=True)
-    ticket_machine_code = models.CharField(max_length=100, null=True, blank=True)
+    # some feeds (e.g. De Lijn's GTFS) have trip_ids well over 100 chars,
+    # including a trailing content hash - these mirror that trip_id
+    vehicle_journey_code = models.CharField(max_length=255, null=True, blank=True)
+    ticket_machine_code = models.CharField(max_length=255, null=True, blank=True)
     block = models.CharField(max_length=100, null=True, blank=True)
     destination = models.ForeignKey(
         "busstops.StopPoint", models.DO_NOTHING, null=True, blank=True

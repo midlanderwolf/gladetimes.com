@@ -5,7 +5,7 @@ from busstops.models import DataSource, StopPoint, Service
 from bustimes.models import Route, Trip
 from vehicles.models import VehicleJourney
 
-DEFAULT_CHUNK_SIZE = 500
+DEFAULT_CHUNK_SIZE = 2000
 
 
 class Command(BaseCommand):

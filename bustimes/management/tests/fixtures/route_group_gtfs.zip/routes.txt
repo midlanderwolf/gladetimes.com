@@ -1,0 +1,5 @@
+route_id,agency_id,route_short_name,route_long_name,route_type
+gr:dl:10010,DL,1,Town A - Town B,3
+gr:dl:10011,DL,1,Town B - Town A,3
+gr:dl:20010,DL,1,Town C - Town D,3
+gr:dl:20011,DL,1,Town D - Town C,3
