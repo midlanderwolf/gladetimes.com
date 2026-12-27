@@ -54,7 +54,7 @@ services:
     volumes: *app-volumes
     ports:
       - "8000:8000"
-    restart: on-failure
+    restart: unless-stopped
 
   distribute_vehicle_locations:
     image: bustimesorg-web
@@ -63,7 +63,7 @@ services:
     environment: *app-environment
     volumes: *app-volumes
     command: uv run manage.py distribute_vehicle_locations
-    restart: on-failure
+    restart: unless-stopped
 
   huey:
     image: bustimesorg-web
@@ -72,7 +72,7 @@ services:
     environment: *app-environment
     volumes: *app-volumes
     command: uv run manage.py run_huey
-    restart: on-failure
+    restart: unless-stopped
 
   postgres:
     image: postgis/postgis
@@ -90,6 +90,7 @@ services:
       interval: 5s
       timeout: 5s
       retries: 5
+    restart: unless-stopped
 
   redis:
     image: redis
@@ -103,6 +104,7 @@ services:
       - 12gb
       - --maxmemory-policy
       - allkeys-lru
+    restart: unless-stopped
 
 volumes:
   venv:
