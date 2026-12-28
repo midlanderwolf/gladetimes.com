@@ -34,7 +34,7 @@ export function greyOutStaleColour(colour: string, datetime: string): string {
     ageMinutes >= STALE_FULL_MINUTES
       ? 1
       : ageMinutes >= STALE_HALF_MINUTES
-        ? 0.5
+        ? 0.75
         : 0;
   if (amount === 0 || colour.length !== 7 || colour[0] !== "#") {
     return colour;

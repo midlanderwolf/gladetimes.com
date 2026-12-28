@@ -51,7 +51,7 @@
 /* positions more than 15/30 minutes old (dropped from the map entirely
    after 60 minutes - see import_live_vehicles.py) */
 .vehicle-marker.stale-half {
-  filter: grayscale(50%);
+  filter: grayscale(75%);
 }
 
 .vehicle-marker.stale-full {
