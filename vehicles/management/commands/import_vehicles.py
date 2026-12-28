@@ -66,6 +66,16 @@ STAGECOACH_NOCS = [
 ]
 
 
+BEE_NETWORK_NOCS = [
+    "BNDB",  # Diamond Bus North West
+    "BNFM",  # First Manchester
+    "BNGN",  # Go North West
+    "BNML",  # Metroline
+    "BNSM",  # Stagecoach Manchester
+    "BNVB",  # Vision Bus
+]
+
+
 def normalize_fleet_number(fleet_number):
     """Normalize fleet number by capitalizing letters and extracting from combined codes"""
     if not fleet_number:
@@ -545,6 +555,16 @@ class Command(BaseCommand):
             # pipeline untouched and only widen matching this way for
             # single-operator runs, where conventions vary operator to
             # operator and --reg/--rto/--tmsb-format have to be guessed.
+            scan_slug = False
+        elif noc.lower() == "bee network":
+            nocs = BEE_NETWORK_NOCS
+            # a bulk Bee Network run always cleans up withdrawn vehicles,
+            # whether or not --remove-withdrawn was passed
+            remove_withdrawn = True
+            # each operating company keeps its own fleet-numbering
+            # convention, so there's nothing for slug-scanning to
+            # disambiguate across the whole group - same reasoning as the
+            # OperatorGroup-based branch below
             scan_slug = False
         elif operator_group := OperatorGroup.objects.filter(
             Q(slug__iexact=noc) | Q(name__iexact=noc)
