@@ -23,6 +23,7 @@ import debounce from "lodash/debounce";
 import VehicleMarker, {
   type Vehicle as VehicleLocation,
   getClickedVehicleMarkerId,
+  greyOutStaleColour,
 } from "./VehicleMarker";
 
 import {
@@ -233,6 +234,15 @@ const Vehicles = memo(function Vehicles({
   clickedVehicleMarkerId,
   setClickedVehicleMarker,
 }: VehiclesProps) {
+  // recompute vehiclesGeoJson periodically even when `vehicles` hasn't
+  // changed, so stale vehicles' dots keep greying out over time (see
+  // greyOutStaleColour)
+  const [staleTick, setStaleTick] = useState(0);
+  useEffect(() => {
+    const id = window.setInterval(() => setStaleTick((t) => t + 1), 60000);
+    return () => window.clearInterval(id);
+  }, []);
+
   const vehiclesGeoJson = React.useMemo(() => {
     if (vehicles.length < 1000) {
       return null;
@@ -241,6 +251,11 @@ const Vehicles = memo(function Vehicles({
       type: "FeatureCollection" as const,
       features: vehicles
         ? vehicles.map((vehicle) => {
+            const colour =
+              vehicle.vehicle?.colour ||
+              (vehicle.vehicle?.css?.length === 7
+                ? vehicle.vehicle.css
+                : "#fff");
             return {
               type: "Feature" as const,
               geometry: {
@@ -250,17 +265,14 @@ const Vehicles = memo(function Vehicles({
               properties: {
                 id: vehicle.id, // (not feature.id, which can't be negative)
                 url: vehicle.vehicle?.url,
-                colour:
-                  vehicle.vehicle?.colour ||
-                  (vehicle.vehicle?.css?.length === 7
-                    ? vehicle.vehicle.css
-                    : "#fff"),
+                colour: greyOutStaleColour(colour, vehicle.datetime),
               },
             };
           })
         : [],
     };
-  }, [vehicles]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [vehicles, staleTick]);
 
   const vehiclesById = React.useMemo<
     { [id: string]: VehicleLocation } | undefined

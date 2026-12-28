@@ -1,5 +1,54 @@
-import React, { type ReactElement, memo } from "react";
+import React, {
+  type ReactElement,
+  memo,
+  useEffect,
+  useState,
+} from "react";
 import { type MapLayerMouseEvent, Marker } from "react-map-gl/maplibre";
+
+// how stale a vehicle's position is, for greying out its marker - see
+// getStaleness() below
+const STALE_HALF_MINUTES = 15;
+const STALE_FULL_MINUTES = 30;
+// how often to recheck staleness for markers whose data hasn't changed
+// (the age thresholds are in minutes, so this doesn't need to be frequent)
+const STALENESS_CHECK_INTERVAL = 60000;
+
+function getStaleness(datetime: string): "" | " stale-half" | " stale-full" {
+  const ageMinutes = (Date.now() - Date.parse(datetime)) / 60000;
+  if (ageMinutes >= STALE_FULL_MINUTES) {
+    return " stale-full";
+  }
+  if (ageMinutes >= STALE_HALF_MINUTES) {
+    return " stale-half";
+  }
+  return "";
+}
+
+// for the dense (GeoJSON circle layer) map rendering, which can't use a CSS
+// filter - blends a hex colour towards grey by the same amounts as the
+// stale-half/stale-full marker classes above
+export function greyOutStaleColour(colour: string, datetime: string): string {
+  const ageMinutes = (Date.now() - Date.parse(datetime)) / 60000;
+  const amount =
+    ageMinutes >= STALE_FULL_MINUTES
+      ? 1
+      : ageMinutes >= STALE_HALF_MINUTES
+        ? 0.5
+        : 0;
+  if (amount === 0 || colour.length !== 7 || colour[0] !== "#") {
+    return colour;
+  }
+  const r = Number.parseInt(colour.slice(1, 3), 16);
+  const g = Number.parseInt(colour.slice(3, 5), 16);
+  const b = Number.parseInt(colour.slice(5, 7), 16);
+  const grey = (r + g + b) / 3;
+  const mix = (c: number) =>
+    Math.round(c + (grey - c) * amount)
+      .toString(16)
+      .padStart(2, "0");
+  return `#${mix(r)}${mix(g)}${mix(b)}`;
+}
 
 export function getClickedVehicleMarkerId(
   e: MapLayerMouseEvent,
@@ -70,7 +119,19 @@ type VehicleMarkerProps = {
 };
 
 function VehicleMarker({ vehicle, selected }: VehicleMarkerProps) {
-  let className = "vehicle-marker";
+  // re-render periodically so the marker keeps greying out over time, even
+  // if this vehicle stops sending new positions (and so its own props never
+  // change again, which would otherwise freeze its className forever)
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    const id = window.setInterval(
+      () => setTick((tick) => tick + 1),
+      STALENESS_CHECK_INTERVAL,
+    );
+    return () => window.clearInterval(id);
+  }, []);
+
+  let className = "vehicle-marker" + getStaleness(vehicle.datetime);
 
   const hasHeading = vehicle.heading != null;
   // when the heading is unknown, default to the same rotation as heading=0

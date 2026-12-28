@@ -286,7 +286,7 @@ class Command(GTFSRCommand):
         if journey.service_id:
             pipeline.sadd(f"service{journey.service_id}vehicles", location.id)
         pipeline.sadd("operatorFLIXvehicles", location.id)
-        pipeline.set(f"vehicle{location.id}", json.dumps(redis_json), ex=900)
+        pipeline.set(f"vehicle{location.id}", json.dumps(redis_json), ex=3600)
         pipeline.execute()
 
         channel_layer = get_channel_layer()

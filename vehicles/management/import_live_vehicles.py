@@ -476,8 +476,10 @@ class ImportLiveVehiclesCommand(BaseCommand):
                 )
             )
 
-            # expire 15 minutes after the position's own timestamp
-            expiry = 900
+            # expire 60 minutes after the position's own timestamp (the
+            # live map greys the icon out progressively before then - see
+            # VehicleMarker.tsx)
+            expiry = 3600
             if self.source.datetime:
                 expiry -= int(
                     (self.source.datetime - location.datetime).total_seconds()
@@ -491,7 +493,7 @@ class ImportLiveVehiclesCommand(BaseCommand):
 
             # yes it seems wasteful doing this repeatedly
             # (rather than just for new journeys),
-            # but it's cheap, and we can't be sure the last time wasn't more than 15 minutes ago
+            # but it's cheap, and we can't be sure the last time wasn't more than 60 minutes ago
             if location.journey.service_id:
                 key = f"service{location.journey.service_id}vehicles"
                 sadd[key].append(vehicle.id)
@@ -556,7 +558,7 @@ class ImportLiveVehiclesCommand(BaseCommand):
             pipeline.set(
                 f"vehicle{vehicle.id}",
                 json.dumps(redis_json),
-                ex=min(expiry, 900),
+                ex=min(expiry, 3600),
             )
             # can't use 'mset' cos it doesn't let us specify an expiry
 
