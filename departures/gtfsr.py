@@ -49,7 +49,7 @@ def get_trip_updates(feed_name) -> dict | None:
         feed = _get_feed("nantes_fr_lock", FEEDS["nantes-fr"].trip_updates_url)
     elif feed_name == "mta-subway":
         feed = _get_feed("mta_subway_lock", FEEDS["mta-subway"].trip_updates_url)
-    elif feed_name in ("delijn", "nmbssncb", "stibmivb", "polishtrains"):
+    elif feed_name in ("delijn", "nmbssncb", "stibmivb", "polishtrains", "germany"):
         feed = _get_feed(f"{feed_name}_lock", FEEDS[feed_name].trip_updates_url)
 
     if feed:
