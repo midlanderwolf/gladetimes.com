@@ -2363,11 +2363,7 @@ wheels = [
 [[package]]
 name = "transxchange-parser"
 version = "0.0.1"
-<<<<<<< HEAD
-source = { git = "https://github.com/bustimes/transxchange-parser#c529e302bbebb9b9a8328cd670d647a187463cd6" }
-=======
 source = { git = "https://github.com/bustimes/transxchange-parser#e63a2fd258f5a724bb4d7f8caa0cc8812d0a4e08" }
->>>>>>> e053ebe86b (show positioning links to/from garages, and predictions on service vehicles page)
 
 [[package]]
 name = "twisted"
