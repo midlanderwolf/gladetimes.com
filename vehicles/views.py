@@ -933,6 +933,16 @@ def journeys_list(request, journeys, service=None, vehicle=None) -> dict:
                     del context["predictions"]
                     break
 
+    context["block_column"] = any(
+        journey.trip_id and journey.trip.block for journey in journeys
+    ) or any(
+        getattr(trip, "block_no", None) or getattr(trip, "block", None)
+        for trip in context.get("predictions") or ()
+    )
+    context["map_column"] = any(
+        getattr(journey, "locations", True) is not False for journey in journeys
+    )
+
     return context
 
 

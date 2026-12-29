@@ -163,6 +163,9 @@
              <th scope="col">{% if not vehicle %}Vehicle{% else %}Route{% endif %}</th>
             <th scope="col" colspan="2">Trip</th>
             <th scope="col">To</th>
+            {% if map_column %}<th scope="col"></th>{% endif %}
+            {% if perms.vehicles.change_vehiclejourney %}<th scope="col"></th>{% endif %}
+            {% if block_column %}<th scope="col">Block</th>{% endif %}
         </tr>
     </thead>
     <tbody>
@@ -193,21 +196,25 @@
                 <td class="tabular">{{ journey.datetime|time:"H:i" }}{% if journey.datetime|date:"Y-m-d" > date.isoformat %}⁺¹{% endif %}</td>
             {% endif %}
             <td>{% firstof journey.destination journey.direction %}</td>
-            {% if journey.locations is not False %}
-                <td class="link"><a href="/map#journey={{ journey.id }}{% if not vehicle %}&context=service{% endif %}">Map</a></td>
+            {% if map_column %}
+                <td class="link">{% if journey.locations is not False %}<a href="/map#journey={{ journey.id }}{% if not vehicle %}&context=service{% endif %}">Map</a>{% endif %}</td>
             {% endif %}
             {% if perms.vehicles.change_vehiclejourney %}
                 <td class="link">
                     <a href="{% url 'admin:vehicles_vehiclejourney_change' journey.pk %}">✎</a>
                 </td>
             {% endif %}
-            {% if journey.trip.block %}
-                {% if journey.trip_service_id %}
-                    <td class="link">
-                        <a href="{{ journey.get_trip_block_url }}">{{ journey.trip.block }}</a>
-                    </td>
+            {% if block_column %}
+                {% if journey.trip.block %}
+                    {% if journey.trip_service_id %}
+                        <td class="link">
+                            <a href="{{ journey.get_trip_block_url }}">{{ journey.trip.block }}</a>
+                        </td>
+                    {% else %}
+                        <td>{{ journey.trip.block }}</td>
+                    {% endif %}
                 {% else %}
-                    <td>{{ journey.trip.block }}</td>
+                    <td></td>
                 {% endif %}
             {% endif %}
         </tr>
@@ -222,7 +229,9 @@
                 <td class="tabular">{{ trip }}</td>
             {% endif %}
             <td>{{ trip.destination_name }}</td>
-            <td>{% firstof trip.block_no trip.block %}</td>
+            {% if map_column %}<td></td>{% endif %}
+            {% if perms.vehicles.change_vehiclejourney %}<td></td>{% endif %}
+            {% if block_column %}<td>{% firstof trip.block_no trip.block %}</td>{% endif %}
         </tr>
     {% endfor %}
     </tbody></table></div>

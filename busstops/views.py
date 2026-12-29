@@ -1171,6 +1171,10 @@ class OperatorDetailView(DetailView):
         context["vehicles"] = self.object.vehicle_set.filter(
             withdrawn=False, latest_journey__isnull=False
         ).exists()
+
+        # blocks tab:
+
+        context["blocks"] = self.object.trip_set.filter(block__gt="").exists()
         if redis_client and (
             context["vehicles"] or any(s.tracking for s in context["services"])
         ):
