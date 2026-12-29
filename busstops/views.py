@@ -281,6 +281,9 @@ Disallow: /accounts/
 Disallow: /fares/
 Disallow: /vehicles/*?date=*
 Disallow: /stops/*?date=*
+Disallow: /stations/*?date=*
+Disallow: /search
+Disallow: /operators/*/blocks/
 Disallow: /services/*?date=*
 Disallow: /services/*/*
 Disallow: /sources
@@ -302,12 +305,9 @@ User-agent: Quantcastbot
 User-agent: CriteoBot/0.1
 User-agent: InteractiveAdvertisingBureau
 User-agent: Leikibot
-User-agent: GrapeshotCrawler
 User-agent: adidxbot
 User-agent: Yahoo Ad Monitoring
 User-agent: peer39_crawler
-User-agent: Connatix/FeedCrawler
-User-agent: Connatix/WebCrawler
 User-agent: bidswitchbot
 User-agent: Verity
 User-agent: GumGumAdsTxtCrawler/1.0
@@ -1171,6 +1171,10 @@ class OperatorDetailView(DetailView):
         context["vehicles"] = self.object.vehicle_set.filter(
             withdrawn=False, latest_journey__isnull=False
         ).exists()
+
+        # blocks tab:
+
+        context["blocks"] = self.object.trip_set.filter(block__gt="").exists()
         if redis_client and (
             context["vehicles"] or any(s.tracking for s in context["services"])
         ):

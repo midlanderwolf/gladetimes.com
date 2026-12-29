@@ -837,7 +837,10 @@ def journeys_list(request, journeys, service=None, vehicle=None) -> dict:
         context["date"] = date
 
         journeys = (
-            journeys.filter(date=date).select_related("trip").order_by("datetime", "id")
+            journeys.filter(date=date)
+            .select_related("trip")
+            .annotate(trip_service_id=F("trip__route__service"))
+            .order_by("datetime", "id")
         )
 
         if dates and date not in dates:
@@ -929,6 +932,16 @@ def journeys_list(request, journeys, service=None, vehicle=None) -> dict:
                 if a.end > b.start:
                     del context["predictions"]
                     break
+
+    context["block_column"] = any(
+        journey.trip_id and journey.trip.block for journey in journeys
+    ) or any(
+        getattr(trip, "block_no", None) or getattr(trip, "block", None)
+        for trip in context.get("predictions") or ()
+    )
+    context["map_column"] = any(
+        getattr(journey, "locations", True) is not False for journey in journeys
+    )
 
     return context
 
