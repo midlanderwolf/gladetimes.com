@@ -48,16 +48,6 @@
   outline: 1px solid var(--marker-arrow-color); /* inverse of --marker-border-color */
 }
 
-/* positions more than 15/30 minutes old (dropped from the map entirely
-   after 60 minutes - see import_live_vehicles.py) */
-.vehicle-marker.stale-half {
-  filter: grayscale(75%);
-}
-
-.vehicle-marker.stale-full {
-  filter: grayscale(100%);
-}
-
 .maplibregl-user-location-dot,
 .maplibregl-user-location-accuracy-circle {
   pointer-events: none;

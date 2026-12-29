@@ -23,7 +23,7 @@ import debounce from "lodash/debounce";
 import VehicleMarker, {
   type Vehicle as VehicleLocation,
   getClickedVehicleMarkerId,
-  greyOutStaleColour,
+  getStaleOpacity,
 } from "./VehicleMarker";
 
 import {
@@ -235,8 +235,9 @@ const Vehicles = memo(function Vehicles({
   setClickedVehicleMarker,
 }: VehiclesProps) {
   // recompute vehiclesGeoJson periodically even when `vehicles` hasn't
-  // changed, so stale vehicles' dots keep greying out over time (see
-  // greyOutStaleColour)
+  // changed, so stale vehicles' dots keep fading out over time (see
+  // getStaleOpacity) - once a minute matches the "a bit more transparent
+  // each minute" granularity
   const [staleTick, setStaleTick] = useState(0);
   useEffect(() => {
     const id = window.setInterval(() => setStaleTick((t) => t + 1), 60000);
@@ -251,11 +252,6 @@ const Vehicles = memo(function Vehicles({
       type: "FeatureCollection" as const,
       features: vehicles
         ? vehicles.map((vehicle) => {
-            const colour =
-              vehicle.vehicle?.colour ||
-              (vehicle.vehicle?.css?.length === 7
-                ? vehicle.vehicle.css
-                : "#fff");
             return {
               type: "Feature" as const,
               geometry: {
@@ -265,7 +261,12 @@ const Vehicles = memo(function Vehicles({
               properties: {
                 id: vehicle.id, // (not feature.id, which can't be negative)
                 url: vehicle.vehicle?.url,
-                colour: greyOutStaleColour(colour, vehicle.datetime),
+                colour:
+                  vehicle.vehicle?.colour ||
+                  (vehicle.vehicle?.css?.length === 7
+                    ? vehicle.vehicle.css
+                    : "#fff"),
+                opacity: getStaleOpacity(vehicle.datetime),
               },
             };
           })
@@ -317,6 +318,7 @@ const Vehicles = memo(function Vehicles({
             type: "circle",
             paint: {
               "circle-color": ["get", "colour"],
+              "circle-opacity": ["get", "opacity"],
             },
           }}
         />
