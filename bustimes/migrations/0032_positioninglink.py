@@ -8,25 +8,11 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('busstops', '0023_stoppoint_replaced_by'),
-        ('bustimes', '0028_importtask_counts'),
+        ('busstops', '0025_alter_service_trip_chaining'),
+        ('bustimes', '0031_alter_trip_ticket_machine_code_and_more'),
     ]
 
     operations = [
-        migrations.AlterModelOptions(
-            name='calendardate',
-            options={'ordering': ('start_date',)},
-        ),
-        migrations.AlterField(
-            model_name='timetabledatasource',
-            name='complete',
-            field=models.BooleanField(default=True, help_text='if not, may fill in missing services using Traveline data'),
-        ),
-        migrations.AlterField(
-            model_name='timetabledatasource',
-            name='search',
-            field=models.CharField(blank=True, help_text="for BODS sources, usually just one of the operator's NOCs. But remember that 'ANEA' for example will return *all* Arriva datasets, not just the ANEA one. Valid search parameters are: adminArea, datasetID, endDateEnd, endDateStart, modifiedDate, noc, search, startDateEnd, startDateStart", max_length=255),
-        ),
         migrations.CreateModel(
             name='PositioningLink',
             fields=[
