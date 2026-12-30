@@ -23,7 +23,6 @@ import debounce from "lodash/debounce";
 import VehicleMarker, {
   type Vehicle as VehicleLocation,
   getClickedVehicleMarkerId,
-  getStaleOpacity,
 } from "./VehicleMarker";
 
 import {
@@ -234,16 +233,6 @@ const Vehicles = memo(function Vehicles({
   clickedVehicleMarkerId,
   setClickedVehicleMarker,
 }: VehiclesProps) {
-  // recompute vehiclesGeoJson periodically even when `vehicles` hasn't
-  // changed, so stale vehicles' dots keep fading out over time (see
-  // getStaleOpacity) - once a minute matches the "a bit more transparent
-  // each minute" granularity
-  const [staleTick, setStaleTick] = useState(0);
-  useEffect(() => {
-    const id = window.setInterval(() => setStaleTick((t) => t + 1), 60000);
-    return () => window.clearInterval(id);
-  }, []);
-
   const vehiclesGeoJson = React.useMemo(() => {
     if (vehicles.length < 1000) {
       return null;
@@ -266,14 +255,12 @@ const Vehicles = memo(function Vehicles({
                   (vehicle.vehicle?.css?.length === 7
                     ? vehicle.vehicle.css
                     : "#fff"),
-                opacity: getStaleOpacity(vehicle.datetime),
               },
             };
           })
         : [],
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [vehicles, staleTick]);
+  }, [vehicles]);
 
   const vehiclesById = React.useMemo<
     { [id: string]: VehicleLocation } | undefined
@@ -318,7 +305,6 @@ const Vehicles = memo(function Vehicles({
             type: "circle",
             paint: {
               "circle-color": ["get", "colour"],
-              "circle-opacity": ["get", "opacity"],
             },
           }}
         />
@@ -810,6 +796,34 @@ export default function BigMap(
 
   const [loadingBuses, setLoadingBuses] = React.useState(true);
 
+  // "show all vehicles" layer - last known position regardless of age
+  // (see vehicles_json's `all` param), rather than just the ordinary live
+  // map (vehicles seen in the last 15 minutes). Only offered in Slippy mode.
+  const [showAllVehicles, setShowAllVehicles] = useState(() => {
+    try {
+      return localStorage.getItem("show-all-vehicles") === "1";
+    } catch {
+      return false;
+    }
+  });
+
+  const handleShowAllVehiclesChange = React.useCallback(
+    (e: React.ChangeEvent<HTMLInputElement>) => {
+      const checked = e.target.checked;
+      setShowAllVehicles(checked);
+      try {
+        if (checked) {
+          localStorage.setItem("show-all-vehicles", "1");
+        } else {
+          localStorage.removeItem("show-all-vehicles");
+        }
+      } catch {
+        // ignore
+      }
+    },
+    [],
+  );
+
   const loadVehicles = React.useCallback(
     (first = false) => {
       if (!first && document.hidden) {
@@ -831,6 +845,9 @@ export default function BigMap(
           if (boundsRef.current) {
             _bounds = boundsRef.current;
             url = getBoundsQueryString(_bounds);
+            if (showAllVehicles) {
+              url += "&all=1";
+            }
           }
           break;
         case MapMode.Operator:
@@ -933,7 +950,7 @@ export default function BigMap(
           // setLoadingBuses(false);
         });
     },
-    [props.mode, operator, trip, journey],
+    [props.mode, operator, trip, journey, showAllVehicles],
   );
 
   const loadJourney = React.useCallback(() => {
@@ -1318,6 +1335,18 @@ export default function BigMap(
           onMouseLeave={onMouseLeave}
           cursor={cursor}
           onMapInit={handleMapInit}
+          mapLayerToggles={
+            props.mode === MapMode.Slippy ? (
+              <label title="Vehicles not seen in the last 15 minutes">
+                <input
+                  type="checkbox"
+                  defaultChecked={showAllVehicles}
+                  onChange={handleShowAllVehiclesChange}
+                />
+                Stale vehicles
+              </label>
+            ) : undefined
+          }
           interactiveLayerIds={[
             "stops",
             "stops-circle",

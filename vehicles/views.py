@@ -508,15 +508,29 @@ def respond_conditionally(request, response):
     )
 
 
+# how old a vehicle's last known position must be, for it to appear in the
+# "show all vehicles" map layer - anything more recent than this is already
+# visible on the ordinary live map (see import_live_vehicles.py's
+# LIVE_VEHICLES_TTL), so there's no need to show it again there
+ALL_VEHICLES_MIN_AGE = datetime.timedelta(minutes=15)
+
+
 def get_vehicle_locations(
     *,
     vehicle_ids=None,
     service_ids=None,
     operator_ids=None,
+    all_vehicles=False,
 ):
     """Fetch live vehicle locations from Redis (and enrich with cached/db journey info).
 
     Provide exactly one of vehicle_ids, service_ids, or operator_ids.
+
+    `all_vehicles` reads from the long-lived "last known position, however
+    stale" keyspace (see import_live_vehicles.py) instead of the ordinary
+    live-map one, for the "show all vehicles" map layer - but only returns
+    vehicles last tracked more than ALL_VEHICLES_MIN_AGE ago, since anything
+    more recent than that is already shown by the ordinary live map.
     """
     set_names = None
     if service_ids:
@@ -537,12 +551,15 @@ def get_vehicle_locations(
 
     vehicle_ids.sort()  # for etag stableness
 
+    key_suffix = "all" if all_vehicles else ""
+    geo_set_name = "vehicle_location_locations_all" if all_vehicles else "vehicle_location_locations"
+
     vehicle_locations = redis_client.mget(
-        [f"vehicle{vehicle_id}" for vehicle_id in vehicle_ids]
+        [f"vehicle{vehicle_id}{key_suffix}" for vehicle_id in vehicle_ids]
     )
     vehicle_locations = [loads(item) if item else item for item in vehicle_locations]
 
-    # remove expired items from 'vehicle_location_locations'
+    # remove expired items from the geo set
     to_remove = [
         vehicle_id
         for vehicle_id, item in zip(vehicle_ids, vehicle_locations)
@@ -550,7 +567,7 @@ def get_vehicle_locations(
     ]
 
     if to_remove:
-        redis_client.zrem("vehicle_location_locations", *to_remove)
+        redis_client.zrem(geo_set_name, *to_remove)
 
     journeys = cache.get_many(
         [f"journey{item['journey_id']}" for item in vehicle_locations if item]
@@ -632,6 +649,12 @@ def get_vehicle_locations(
             for set_name in set_names:
                 redis_client.srem(set_name, vehicle_id)
         elif item:
+            if (
+                all_vehicles
+                and timezone.now() - datetime.datetime.fromisoformat(item["datetime"])
+                < ALL_VEHICLES_MIN_AGE
+            ):
+                continue  # already shown on the ordinary live map
             locations.append(item)
 
     if journeys_to_cache_later:
@@ -699,6 +722,13 @@ def vehicles_json(request) -> JsonResponse:
     except (GEOSException, ValueError):
         return cachable_400()
 
+    # "show all vehicles" map layer - vehicles last tracked more than
+    # ALL_VEHICLES_MIN_AGE ago (but kept around for longer still - see
+    # import_live_vehicles.py's ALL_VEHICLES_TTL), as a supplement to the
+    # ordinary live map (vehicles seen in the last 15 minutes)
+    all_vehicles = "all" in request.GET
+    geo_set_name = "vehicle_location_locations_all" if all_vehicles else "vehicle_location_locations"
+
     vehicle_ids = None
     service_ids = None
     operator_ids = None
@@ -715,7 +745,7 @@ def vehicles_json(request) -> JsonResponse:
             return cachable_400()
 
         vehicle_ids = redis_client.geosearch(
-            "vehicle_location_locations",
+            geo_set_name,
             longitude=str((xmax + xmin) / 2),
             latitude=str((ymax + ymin) / 2),
             unit="km",
@@ -737,13 +767,14 @@ def vehicles_json(request) -> JsonResponse:
         vehicle_ids = request.GET["id"].split(",")
     else:
         # ids of all vehicles
-        vehicle_ids = redis_client.zrange("vehicle_location_locations", 0, -1)
+        vehicle_ids = redis_client.zrange(geo_set_name, 0, -1)
 
     try:
         locations = get_vehicle_locations(
             vehicle_ids=vehicle_ids,
             service_ids=service_ids,
             operator_ids=operator_ids,
+            all_vehicles=all_vehicles,
         )
     except BadRequest:
         return cachable_400()
