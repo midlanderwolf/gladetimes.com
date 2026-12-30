@@ -76,6 +76,16 @@ BEE_NETWORK_NOCS = [
 ]
 
 
+TRANSLINK_NOCS = [
+    "ULB",  # Ulsterbus
+    "UTS",  # Ulsterbus Town Services
+    "GLE",  # Goldliner
+    "GDR",  # Glider
+    "MET",  # Metro
+    "FY",  # Foyle Metro
+]
+
+
 def normalize_fleet_number(fleet_number):
     """Normalize fleet number by capitalizing letters and extracting from combined codes"""
     if not fleet_number:
@@ -559,6 +569,16 @@ class Command(BaseCommand):
         elif noc.lower() == "bee network":
             nocs = BEE_NETWORK_NOCS
             # a bulk Bee Network run always cleans up withdrawn vehicles,
+            # whether or not --remove-withdrawn was passed
+            remove_withdrawn = True
+            # each operating company keeps its own fleet-numbering
+            # convention, so there's nothing for slug-scanning to
+            # disambiguate across the whole group - same reasoning as the
+            # OperatorGroup-based branch below
+            scan_slug = False
+        elif noc.lower() == "translink":
+            nocs = TRANSLINK_NOCS
+            # a bulk Translink run always cleans up withdrawn vehicles,
             # whether or not --remove-withdrawn was passed
             remove_withdrawn = True
             # each operating company keeps its own fleet-numbering

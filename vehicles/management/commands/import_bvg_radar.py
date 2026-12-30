@@ -254,7 +254,12 @@ class Command(ImportLiveVehiclesCommand):
 
         redis_json = location.get_redis_json(tz=self.tzinfo)
         if not journey.vehicle_id:
-            redis_json["vehicle"] = {"name": "BVG"}
+            redis_json["vehicle"] = {
+                "name": "BVG",
+                "colour": "#FFE500",
+                "css": "#FFE500",
+                "right_css": "#FFE500",
+            }
         if journey.service_id and "service" in redis_json:
             redis_json["service"]["url"] = journey.service.get_absolute_url()
 
