@@ -106,6 +106,7 @@
             <th scope="col">Items</th>
             <th scope="col">Changed items</th>
             <th scope="col">Time taken</th>
+            <th scope="col">Error</th>
         </tr>
     </thead>
     <tbody>
@@ -118,6 +119,7 @@
                 <td>{{ item.total_items|intcomma }}</td>
                 <td>{{ item.changed_items|intcomma }}</td>
                 <td>{{ item.time_taken|floatformat:2 }}</td>
+                <td>{{ item.error }}</td>
             </tr>
         {% endfor %}
     </tbody>

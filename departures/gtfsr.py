@@ -49,8 +49,18 @@ def get_trip_updates(feed_name) -> dict | None:
         feed = _get_feed("nantes_fr_lock", FEEDS["nantes-fr"].trip_updates_url)
     elif feed_name == "mta-subway":
         feed = _get_feed("mta_subway_lock", FEEDS["mta-subway"].trip_updates_url)
-    elif feed_name in ("delijn", "nmbssncb", "stibmivb", "polishtrains", "germany"):
-        feed = _get_feed(f"{feed_name}_lock", FEEDS[feed_name].trip_updates_url)
+    elif feed_name == "delijn":
+        feed = _get_feed("delijn_lock", FEEDS["delijn"].trip_updates_url)
+    elif feed_name == "nmbssncb":
+        feed = _get_feed("nmbssncb_lock", FEEDS["nmbssncb"].trip_updates_url)
+    elif feed_name == "stibmivb":
+        feed = _get_feed("stibmivb_lock", FEEDS["stibmivb"].trip_updates_url)
+    elif feed_name == "polishtrains":
+        feed = _get_feed("polishtrains_lock", FEEDS["polishtrains"].trip_updates_url)
+    # elif feed_name == "germany":
+    #     feed = _get_feed("germany_lock", FEEDS["germany"].trip_updates_url)
+    elif feed_name == "starmetro":
+        feed = _get_feed("starmetro_lock", FEEDS["starmetro"].trip_updates_url)
 
     if feed:
         feed = json_format.MessageToDict(feed)
