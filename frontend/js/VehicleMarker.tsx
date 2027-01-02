@@ -1,38 +1,5 @@
-import React, {
-  type ReactElement,
-  memo,
-  useEffect,
-  useState,
-} from "react";
+import React, { type ReactElement, memo } from "react";
 import { type MapLayerMouseEvent, Marker } from "react-map-gl/maplibre";
-
-// a vehicle's marker fades out steadily between these two ages (in minutes)
-// - full opacity up to STALE_FADE_START, then linearly down to
-// STALE_FADE_MIN_OPACITY (85% transparent) at STALE_FADE_END (by which
-// point it's also been dropped from the map entirely - see
-// import_live_vehicles.py's `expiry`)
-const STALE_FADE_START_MINUTES = 15;
-const STALE_FADE_END_MINUTES = 60;
-const STALE_FADE_MIN_OPACITY = 0.15;
-// how often to recheck staleness for markers whose data hasn't changed -
-// matches the "a bit more transparent each minute" granularity
-const STALENESS_CHECK_INTERVAL = 60000;
-
-export function getStaleOpacity(datetime: string): number {
-  const ageMinutes = (Date.now() - Date.parse(datetime)) / 60000;
-  if (ageMinutes <= STALE_FADE_START_MINUTES) {
-    return 1;
-  }
-  if (ageMinutes >= STALE_FADE_END_MINUTES) {
-    return STALE_FADE_MIN_OPACITY;
-  }
-  return (
-    1 -
-    ((ageMinutes - STALE_FADE_START_MINUTES) /
-      (STALE_FADE_END_MINUTES - STALE_FADE_START_MINUTES)) *
-      (1 - STALE_FADE_MIN_OPACITY)
-  );
-}
 
 export function getClickedVehicleMarkerId(
   e: MapLayerMouseEvent,
@@ -103,18 +70,6 @@ type VehicleMarkerProps = {
 };
 
 function VehicleMarker({ vehicle, selected }: VehicleMarkerProps) {
-  // re-render periodically so the marker keeps fading out over time, even
-  // if this vehicle stops sending new positions (and so its own props never
-  // change again, which would otherwise freeze its opacity forever)
-  const [, setTick] = useState(0);
-  useEffect(() => {
-    const id = window.setInterval(
-      () => setTick((tick) => tick + 1),
-      STALENESS_CHECK_INTERVAL,
-    );
-    return () => window.clearInterval(id);
-  }, []);
-
   let className = "vehicle-marker";
 
   const hasHeading = vehicle.heading != null;
@@ -138,8 +93,6 @@ function VehicleMarker({ vehicle, selected }: VehicleMarkerProps) {
   } else {
     rotation -= 270;
   }
-
-  const opacity = getStaleOpacity(vehicle.datetime);
 
   const liveryId = vehicle.vehicle?.livery;
 
@@ -167,7 +120,6 @@ function VehicleMarker({ vehicle, selected }: VehicleMarkerProps) {
         height="16"
         data-vehicle-id={vehicle.id}
         className={className}
-        style={opacity < 1 ? { opacity } : undefined}
       >
         <text x="12" y="12">
           {marker}
@@ -179,10 +131,7 @@ function VehicleMarker({ vehicle, selected }: VehicleMarkerProps) {
       <div
         data-vehicle-id={vehicle.id}
         className={className}
-        style={{
-          ...(background && { background }),
-          ...(opacity < 1 && { opacity }),
-        }}
+        style={background ? { background } : undefined}
       >
         {marker}
       </div>

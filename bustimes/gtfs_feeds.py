@@ -380,7 +380,17 @@ FEEDS = {
         region="FR",
         vehicle_code_scheme="NANTES",
     ),
-
+    "starmetro": GTFSFeed(
+        source_name="StarMetro",
+        noc="STARMETRO",
+        timezone="America/New_York",
+        static_url="https://www.talgov.com/Uploads/Public/documents/starmetro/GTFS.zip",
+        vehicle_positions_url="http://167.75.254.5/TMGTFSRealTimeWebService/Vehicle/VehiclePositions.pb",
+        alerts_url="http://167.75.254.5/TMGTFSRealTimeWebService/Alert/Alerts.pb",
+        trip_updates_url="http://167.75.254.5/TMGTFSRealTimeWebService/TripUpdate/TripUpdates.pb",
+        stop_id_prefix="sm-",
+        region="US",
+    ),
     "vitoria": GTFSFeed(
         source_name="Vitoria-Gasteiz",
         noc="VITORIA",
@@ -390,20 +400,32 @@ FEEDS = {
         stop_id_prefix="es-vg-",
         overwrite_route_long_name=True,
     ),
-    "germany": GTFSFeed(
-        source_name="GTFS.de",
-        noc="GERMANY",
+    # "germany": GTFSFeed(
+    #     source_name="GTFS.de",
+    #     noc="GERMANY",
+    #     timezone="Europe/Berlin",
+    #     static_url="https://download.gtfs.de/germany/free/latest.zip",
+    #     vehicle_positions_url="https://realtime.gtfs.de/realtime-free.pb",
+    #     trip_updates_url="https://realtime.gtfs.de/realtime-free.pb",
+    #     alerts_url="https://realtime.gtfs.de/realtime-free.pb",
+    #     stop_id_prefix="de-",
+    #     multi_operator=True,
+    #     region="DE",
+    #     overwrite_route_long_name=True,
+    #     excluded_operators=("2e", "cl"),
+    #     route_group_regex=re.compile(r"^(.+)$"),
+    # ),
+    "busone-db": GTFSFeed(
+        source_name="BusOne - DB",
+        noc="BUSONEDB",
         timezone="Europe/Berlin",
-        static_url="https://download.gtfs.de/germany/free/latest.zip",
-        vehicle_positions_url="https://realtime.gtfs.de/realtime-free.pb",
-        trip_updates_url="https://realtime.gtfs.de/realtime-free.pb",
-        alerts_url="https://realtime.gtfs.de/realtime-free.pb",
-        stop_id_prefix="de-",
+        static_url="https://proxy.busone.app/deutschebahn/gtfs.zip",
+        vehicle_positions_url="https://proxy.busone.app/deutschebahn/gtfs-rt/vehicle-positions.pb",
+        trip_updates_url="https://proxy.busone.app/deutschebahn/gtfs-rt/trip-updates.pb",
         multi_operator=True,
+        stop_id_prefix="bodb-",
+        vehicle_code_scheme="DB",
         region="DE",
-        overwrite_route_long_name=True,
-        excluded_operators=("2e", "cl"),
-        route_group_regex=re.compile(r"^(.+)$"),
     ),
     "mvg": GTFSFeed(
         source_name="MVG",
@@ -431,12 +453,31 @@ FEEDS = {
         noc="BELGIUM",
         timezone="Europe/Brussels",
         static_url="https://data.gtfs.be/belgium/gtfs/be-gtfs.zip",
+        # De Lijn (agency_id 12 in the main static_url above) is excluded
+        # below and merged in here instead from its own native static feed,
+        # which has better data than GTFS.be's own conversion of it
+        extra_static_urls=(
+            "https://api-management-opendata-production.azure-api.net/api/gtfs/feed/delijn/static/",
+        ),
         vehicle_positions_url="https://data.gtfs.be/rt/belgium/vehiclepositions.pb",
         trip_updates_url="https://data.gtfs.be/rt/belgium/tripupdates.pb",
         alerts_url="https://data.gtfs.be/rt/belgium/alerts.pb",
         stop_id_prefix="be-",
         multi_operator=True,
         agency_noc_prefix="be-",
+        # GTFS.be's own De Lijn agency/routes/trips (agency_id 12,
+        # synthesized noc "be-12") - dropped in favour of the native feed
+        # merged in via extra_static_urls above, to avoid duplicates
+        excluded_operators=("be-12",),
+        # route_id is "gr:delijn:<4-digit lijnnummer><direction digit>" -
+        # the lijnnummer is what actually identifies a line; route_short_name
+        # is only the number shown on the bus, which De Lijn reuses for
+        # unrelated lines in different towns (e.g. there's a "line 1" in
+        # Antwerp, Turnhout, Mol, Dendermonde, Ronse, Aalst, Leuven... all
+        # with different route_ids). Scoped to De Lijn's own "gr:delijn:"
+        # route_id prefix so it doesn't affect this feed's other operators,
+        # whose route_ids don't have that prefix and so never match
+        route_group_regex=re.compile(r"^(gr:delijn:.+)[01]$"),
         region="BE",
     ),
     # "letec": GTFSFeed(  # TEC (Wallonia) - data.belgianmobility.io
@@ -453,30 +494,6 @@ FEEDS = {
     #     multi_operator=True,
     #     agency_noc_prefix="be-",
     #     route_group_regex=re.compile(r"^(.+)$"),
-    #     region="BE",
-    # ),
-    # # De Lijn (Flanders) - data.belgianmobility.io. There's no
-    # # vehicle_positions_url - De Lijn doesn't publish one.
-    # "delijn": GTFSFeed(
-    #     source_name="data.belgianmobility.io - De Lijn",
-    #     noc="DELIJN",
-    #     timezone="Europe/Brussels",
-    #     static_url="https://api-management-opendata-production.azure-api.net/api/gtfs/feed/delijn/static/",
-    #     # belgianmobility.io's own rt/ URLs are JSON-encoded GTFS-RT, not
-    #     # protobuf (see "letec" above) - use data.gtfs.be's protobuf
-    #     # republication instead
-    #     trip_updates_url="https://data.gtfs.be/rt/delijn/tripupdates.pb",
-    #     alerts_url="https://data.gtfs.be/rt/delijn/alerts.pb",
-    #     stop_id_prefix="delijn-",
-    #     multi_operator=True,
-    #     agency_noc_prefix="delijn-",
-    #     # route_id is "gr:delijn:<4-digit lijnnummer><direction digit>" -
-    #     # the lijnnummer is what actually identifies a line; route_short_name
-    #     # is only the number shown on the bus, which De Lijn reuses for
-    #     # unrelated lines in different towns (e.g. there's a "line 1" in
-    #     # Antwerp, Turnhout, Mol, Dendermonde, Ronse, Aalst, Leuven... all
-    #     # with different route_ids)
-    #     route_group_regex=re.compile(r"^(.+)[01]$"),
     #     region="BE",
     # ),
     # # STIB-MIVB (Brussels) - data.belgianmobility.io doesn't publish any

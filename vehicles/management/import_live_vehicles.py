@@ -31,6 +31,14 @@ fifteen_minutes = timedelta(minutes=15)
 VEHICLE_CACHE_SECONDS = 300
 twelve_hours = timedelta(hours=12)
 
+# how long a vehicle stays on the live map after its last reported position
+LIVE_VEHICLES_TTL = int(fifteen_minutes.total_seconds())
+# how long a vehicle's last known position is kept around at all, for the
+# "show all vehicles" map layer (vehicles_json's `all` param) - bounds how
+# long a vehicle that's stopped reporting (withdrawn, off the road, etc)
+# keeps cluttering that layer
+ALL_VEHICLES_TTL = int(timedelta(days=7).total_seconds())
+
 
 Status = namedtuple(
     "Status",
@@ -42,8 +50,9 @@ Status = namedtuple(
         "changed_items",
         "time_taken",
         "last_modified",
+        "error",
     ),
-    defaults=(None,),
+    defaults=(None, None),
 )
 
 
@@ -459,6 +468,7 @@ class ImportLiveVehiclesCommand(BaseCommand):
         pipeline = redis_client.pipeline(transaction=False)
 
         geoadd = []
+        geoadd_all = []
         sadd = defaultdict(list)
         items = []
         appendages = []
@@ -475,41 +485,6 @@ class ImportLiveVehiclesCommand(BaseCommand):
                     location.latlong.y,
                 )
             )
-
-            # expire 60 minutes after the position's own timestamp (the
-            # live map greys the icon out progressively before then - see
-            # VehicleMarker.tsx)
-            expiry = 3600
-            if self.source.datetime:
-                expiry -= int(
-                    (self.source.datetime - location.datetime).total_seconds()
-                )
-                if expiry <= 0:
-                    continue  # backlogged - record history, but keep off the live map
-
-            # update live map
-
-            geoadd += [location.latlong.x, location.latlong.y, vehicle.id]
-
-            # yes it seems wasteful doing this repeatedly
-            # (rather than just for new journeys),
-            # but it's cheap, and we can't be sure the last time wasn't more than 60 minutes ago
-            if location.journey.service_id:
-                key = f"service{location.journey.service_id}vehicles"
-                sadd[key].append(vehicle.id)
-            if vehicle.operator_id:
-                key = f"operator{vehicle.operator_id}vehicles"
-                sadd[key].append(vehicle.id)
-            try:
-                if (
-                    location.journey.trip
-                    and location.journey.trip.operator_id
-                    and location.journey.trip.operator_id != vehicle.operator_id
-                ):
-                    key = f"operator{location.journey.trip.operator_id}vehicles"
-                    sadd[key].append(vehicle.id)
-            except Trip.DoesNotExist:
-                location.journey.trip = None
 
             redis_json = location.get_redis_json(tz=self.tzinfo)
             if "block" in redis_json and (
@@ -555,15 +530,65 @@ class ImportLiveVehiclesCommand(BaseCommand):
                 except Exception:
                     logger.exception("error calculating progress and delay")
             items.append(redis_json)
+
+            # keep this vehicle's last known position around for a long time
+            # (ALL_VEHICLES_TTL), for the "show all vehicles" map layer -
+            # regardless of whether it's also fresh enough for the live map
+            # below (see vehicles_json's `all` param)
+            geoadd_all += [location.latlong.x, location.latlong.y, vehicle.id]
+            pipeline.set(
+                f"vehicle{vehicle.id}all",
+                json.dumps(redis_json),
+                ex=ALL_VEHICLES_TTL,
+            )
+
+            # expire LIVE_VEHICLES_TTL (15 minutes) after the position's own
+            # timestamp - vehicles older than that just disappear from the
+            # live map (but remain visible in the "show all vehicles" layer
+            # above)
+            expiry = LIVE_VEHICLES_TTL
+            if self.source.datetime:
+                expiry -= int(
+                    (self.source.datetime - location.datetime).total_seconds()
+                )
+                if expiry <= 0:
+                    continue  # backlogged - already recorded above, but keep off the live map
+
+            # update live map
+
+            geoadd += [location.latlong.x, location.latlong.y, vehicle.id]
+
+            # yes it seems wasteful doing this repeatedly
+            # (rather than just for new journeys),
+            # but it's cheap, and we can't be sure the last time wasn't more than 15 minutes ago
+            if location.journey.service_id:
+                key = f"service{location.journey.service_id}vehicles"
+                sadd[key].append(vehicle.id)
+            if vehicle.operator_id:
+                key = f"operator{vehicle.operator_id}vehicles"
+                sadd[key].append(vehicle.id)
+            try:
+                if (
+                    location.journey.trip
+                    and location.journey.trip.operator_id
+                    and location.journey.trip.operator_id != vehicle.operator_id
+                ):
+                    key = f"operator{location.journey.trip.operator_id}vehicles"
+                    sadd[key].append(vehicle.id)
+            except Trip.DoesNotExist:
+                location.journey.trip = None
+
             pipeline.set(
                 f"vehicle{vehicle.id}",
                 json.dumps(redis_json),
-                ex=min(expiry, 3600),
+                ex=min(expiry, LIVE_VEHICLES_TTL),
             )
             # can't use 'mset' cos it doesn't let us specify an expiry
 
         if geoadd:
             pipeline.geoadd("vehicle_location_locations", geoadd)
+        if geoadd_all:
+            pipeline.geoadd("vehicle_location_locations_all", geoadd_all)
         for key, value in sadd.items():
             pipeline.sadd(key, *value)
 

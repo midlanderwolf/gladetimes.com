@@ -14,7 +14,12 @@ import {
   type Map as MapLibreMap,
   setWorkerUrl,
 } from "maplibre-gl";
-import React, { createContext, memo, useEffect } from "react";
+import React, {
+  createContext,
+  memo,
+  type ReactElement,
+  useEffect,
+} from "react";
 import { createRoot } from "react-dom/client";
 import MapGL, {
   AttributionControl,
@@ -81,16 +86,21 @@ const mapStyles: { [key: string]: string } = {
 type StyleSwitcherProps = {
   style: string;
   onChange: React.ChangeEventHandler<HTMLInputElement>;
+  // extra layer toggles (e.g. BigMap's "show all vehicles") to render
+  // below the base map style options, in the same layers menu
+  extra?: ReactElement;
 };
 
 class StyleSwitcher {
   style: string;
   handleChange: React.ChangeEventHandler<HTMLInputElement>;
+  extra?: ReactElement;
   _container?: HTMLElement;
 
   constructor(props: StyleSwitcherProps) {
     this.style = props.style;
     this.handleChange = props.onChange;
+    this.extra = props.extra;
   }
 
   onAdd() {
@@ -99,7 +109,7 @@ class StyleSwitcher {
     const root = createRoot(this._container);
     root.render(
       <details className="maplibregl-ctrl maplibregl-ctrl-group map-style-switcher">
-        <summary>Map style</summary>
+        <summary>Layers</summary>
         {Object.entries(mapStyles).map(([key, value]) => (
           <label key={key}>
             <input
@@ -112,6 +122,12 @@ class StyleSwitcher {
             {value}
           </label>
         ))}
+        {this.extra ? (
+          <>
+            <hr />
+            {this.extra}
+          </>
+        ) : null}
       </details>,
     );
     return this._container;
@@ -170,6 +186,9 @@ function MapChild({ onInit }: { onInit?: (map: MapLibreMap) => void }) {
 export default function BusTimesMap(
   props: MapProps & {
     onMapInit?: (map: MapLibreMap) => void;
+    // extra layer toggles (e.g. BigMap's "show all vehicles") to render
+    // in the layers menu, below the base map style options
+    mapLayerToggles?: ReactElement;
   },
 ) {
   const darkModeQuery = window.matchMedia("(prefers-color-scheme: dark)");
@@ -274,6 +293,7 @@ export default function BusTimesMap(
           <StyleSwitcherControl
             style={mapStyle}
             onChange={handleMapStyleChange}
+            extra={props.mapLayerToggles}
           />
           <AttributionControl />
           <MapChild onInit={props.onMapInit} />
