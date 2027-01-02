@@ -349,6 +349,15 @@ FEEDS = {
         stop_ids_are_uuids=True,
         multi_operator=True,
     ),
+    "flixbus-eu": GTFSFeed(
+        source_name="FlixBus EU",
+        noc="FLIXBUS",
+        timezone="UTC",
+        static_url="http://gtfs.gis.flix.tech/gtfs_generic_eu.zip",
+        vehicle_positions_url="https://global.api.flixbus.com/gis/v1/gtfs-rt/flavour/generic/region/eu/agency/bus_train/vehicle-position",
+        trip_updates_url="https://global.api.flixbus.com/gis/v1/gtfs-rt/flavour/generic/region/eu/agency/bus_train/trip-update",
+        multi_operator=True,
+    ),
     "titsa": GTFSFeed(
         source_name="titsa",
         noc="TITSA",
