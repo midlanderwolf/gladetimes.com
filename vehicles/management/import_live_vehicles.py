@@ -21,6 +21,7 @@ from tenacity import before_sleep_log, retry, wait_exponential
 
 from busstops.models import DataSource
 from bustimes.models import Route, Trip
+from bustimes.utils import is_previous_days_trip
 
 from .. import rtpi
 from ..models import Vehicle, VehicleCode, VehicleJourney
@@ -115,6 +116,7 @@ class ImportLiveVehiclesCommand(BaseCommand):
         self.journeys_ids_ids = {}
         self.duplicate_vehicles = set()  # vehicles on 'two journeys at once'
         self.recent_positions = {}  # vehicle id or identity: hashes of last few coordinates
+        self.last_locations = {}  # vehicle id: last location (as in Redis)
         self.max_datetime = None  # newest item timestamp in the current update
         self.vehicle_cache = {}  # identity: (vehicle, monotonic() when fetched)
         self.vehicle_cache_pruned_at = 0.0
@@ -195,6 +197,17 @@ class ImportLiveVehiclesCommand(BaseCommand):
             latest = redis_client.get(f"vehicle{vehicle.id}")
             if latest:
                 latest = json.loads(latest)
+        if (
+            not latest
+            and (fallback := self.last_locations.get(vehicle.id))
+            and (dt or now or timezone.now())
+            - datetime.fromisoformat(fallback["datetime"])
+            < timedelta(hours=12)
+        ):
+            # the Redis key has expired (15 minutes after the position's timestamp) -
+            # use the last location we saw, so a stuck GPS position
+            # doesn't reappear with a new timestamp every 15 minutes
+            latest = fallback
         if latest:
             latest_datetime = datetime.fromisoformat(latest["datetime"])
             latest_latlong = Point(*latest["coordinates"])
@@ -327,13 +340,9 @@ class ImportLiveVehiclesCommand(BaseCommand):
             journey.source = self.source
             if not journey.date:
                 journey.date = timezone.localdate(journey.datetime)
-                if (
-                    journey.trip
-                    and journey.trip.start >= timedelta(days=1)
-                    and timezone.localtime(journey.datetime).hour < 12
+                if journey.trip and is_previous_days_trip(
+                    journey.trip, journey.datetime
                 ):
-                    # if the driver signed in before midnight on the service date,
-                    # the calendar date is already correct — don't roll back
                     journey.date -= timedelta(days=1)
 
             if (
@@ -361,12 +370,12 @@ class ImportLiveVehiclesCommand(BaseCommand):
         if not journey.trip_id:
             location.progress_journey = self.get_progress_journey(item, journey)
 
-        if location_unchanged and self.same_as_latest(
-            json.loads(json.dumps(location.get_redis_json(tz=self.tzinfo))), latest
-        ):
-            return  # nothing new
-
         if location.latlong:
+            redis_json = json.loads(json.dumps(location.get_redis_json(tz=self.tzinfo)))
+            if location_unchanged and self.same_as_latest(redis_json, latest):
+                return  # nothing new
+            self.last_locations[vehicle.id] = redis_json
+
             for key in (vehicle.id, identity) if identity else (vehicle.id,):
                 self.recent_positions[key] = (
                     hash(location.latlong.coords),
@@ -721,8 +730,9 @@ class ImportLiveVehiclesCommand(BaseCommand):
                             "datetime": location.datetime.isoformat(),
                             "heading": location.heading,
                         }
-
-                handled[vehicle_identity] = (journey_identity, vehicle)
+                    # the journey this location was written to - not
+                    # vehicle.latest_journey, which another source may have set
+                    handled[vehicle_identity] = (journey_identity, location.journey)
 
             self.identifiers[vehicle_identity] = self.get_item_identity(item)
 
@@ -737,11 +747,8 @@ class ImportLiveVehiclesCommand(BaseCommand):
 
     def record_journeys_ids_ids(self, handled):
         # a newly created journey only has an id after save()
-        for vehicle_identity, (journey_identity, vehicle) in handled.items():
-            self.journeys_ids_ids[vehicle_identity] = (
-                journey_identity,
-                vehicle.latest_journey_id,
-            )
+        for vehicle_identity, (journey_identity, journey) in handled.items():
+            self.journeys_ids_ids[vehicle_identity] = (journey_identity, journey.id)
 
     def get_changed_items(self, items=None):
         changed_items = []
@@ -756,7 +763,10 @@ class ImportLiveVehiclesCommand(BaseCommand):
         vehicle_identities = set()
         self.duplicate_vehicles = set()
 
-        for item in items or self.get_items() or ():
+        if items is None:
+            items = self.get_items()
+
+        for item in items or ():
             vehicle_identity = self.get_vehicle_identity(item)
 
             journey_identity = self.get_journey_identity(item)

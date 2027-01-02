@@ -58,6 +58,7 @@ class StopPointAdmin(GISModelAdmin):
         "stop_area",
         "locality",
         "admin_area",
+        "replaced_by",
     )
     search_fields = ("atco_code",)
     ordering = ("atco_code",)
@@ -224,6 +225,11 @@ class ServiceCodeInline(admin.TabularInline):
     model = models.ServiceCode
 
 
+class ServiceOverrideInline(admin.TabularInline):
+    model = models.ServiceOverride
+    extra = 0
+
+
 class RouteInline(admin.TabularInline):
     model = Route
     show_change_link = True
@@ -361,13 +367,19 @@ class ServiceAdmin(M2MThroughMixin, GISModelAdmin):
     raw_id_fields = ("operator", "stops", "colour", "source")
     inlines = (
         ServiceCodeInline,
+        ServiceOverrideInline,
         RouteInline,
         FromServiceLinkInline,
         ToServiceLinkInline,
     )
-    readonly_fields = ("search_vector", "modified_at")
-    list_editable = ("colour", "line_brand")
-    list_select_related = ("colour",)
+    readonly_fields = (
+        "description",
+        "line_name",
+        "line_brand",
+        "search_vector",
+        "modified_at",
+    )
+    list_editable = list_select_related = ("colour",)
     actions = ("current_false", "public_use_true", "merge", "unmerge")
 
     def lookup_allowed(self, lookup, value, request):
@@ -385,6 +397,12 @@ class ServiceAdmin(M2MThroughMixin, GISModelAdmin):
             case "current":
                 kwargs["help_text"] = "untick to (effectively) delete, tick to undelete"
         return super().formfield_for_dbfield(db_field, request, **kwargs)
+
+    def get_fields(self, request, obj=None):
+        fields = super().get_fields(request, obj)
+        return sorted(
+            fields, key=lambda name: self.model._meta.get_field(name).creation_counter
+        )
 
     @admin.display(ordering="routes")
     def routes(self, obj):
@@ -610,6 +628,15 @@ class ServiceCodeAdmin(admin.ModelAdmin):
     autocomplete_fields = ("service",)
 
 
+@admin.register(models.ServiceOverride)
+class ServiceOverrideAdmin(admin.ModelAdmin):
+    list_display = ("id", "service", "field", "value")
+    list_filter = ("field",)
+    list_select_related = ("service",)
+    search_fields = ("value", "service__line_name", "service__description")
+    autocomplete_fields = ("service",)
+
+
 @admin.register(models.ServiceColour)
 class ServiceColourAdmin(admin.ModelAdmin):
     list_display = ("preview", "foreground", "background", "services")
@@ -683,6 +710,8 @@ class DataSourceAdmin(admin.ModelAdmin):
     def remove_datetimes(self, request, queryset):
         result = queryset.order_by().update(datetime=None, sha1="")
         log_change(request, queryset, ["datetime", "sha1"])
+        # so that unchanged files aren't skipped either
+        Route.objects.filter(source__in=queryset).update(file_hash=None)
         self.message_user(request, result)
 
 

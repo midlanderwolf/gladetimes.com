@@ -6,6 +6,7 @@ from datetime import UTC, date, datetime, timedelta
 from difflib import Differ
 from itertools import pairwise
 
+from django.core.cache import cache
 from django.db.models import (
     Case,
     DateTimeField,
@@ -20,7 +21,7 @@ from django.db.models.functions import Abs, Least
 from django.utils import timezone
 from sql_util.utils import Exists
 
-from .models import Calendar, StopTime, Trip
+from .models import Calendar, Route, StopTime, Trip
 
 differ = Differ(charjunk=lambda _: True)
 
@@ -42,6 +43,58 @@ class log_time_taken:
 
     def __exit__(self, _, __, ___):
         self.logger.info(f"  ⏱️ {datetime.now(UTC) - self.start}")
+
+
+def cached_ids(kind, routes, when, extra, get_ids) -> list[int]:
+    """Cache ids that depend on some routes and a date,
+    until the routes' services are next saved (e.g. reimported), or for an hour"""
+    if not routes:
+        return []
+    key = f"{kind}:{when}:{extra}:" + ",".join(
+        sorted(f"{route.id}:{route.service_modified_at}" for route in routes)
+    )
+    key = f"{kind}:{hashlib.sha1(key.encode(), usedforsecurity=False).hexdigest()}"
+    ids = cache.get(key)
+    if ids is None:
+        ids = get_ids()
+        cache.set(key, ids, 3600)
+    return ids
+
+
+def get_active_route_ids(routes, when, revisions=True) -> list[int]:
+    """ids of the routes that are active on a date
+    (routes must have service_modified_at - see Route.objects.with_service_modified_at)
+    """
+    return cached_ids(
+        "routes",
+        routes,
+        when,
+        revisions,
+        lambda: list(
+            Route.objects.filter(id__in=[route.id for route in routes])
+            .active_on(when, revisions)
+            .values_list("id", flat=True)
+        ),
+    )
+
+
+def get_active_calendar_ids(routes, when, scotland, calendar_ids=None) -> list[int]:
+    """ids of the calendars that are active on a date -
+    either out of `calendar_ids`, or of the routes that are active on the date"""
+
+    def get_ids():
+        calendars = Calendar.objects.active_on(when, calendar_ids, scotland=scotland)
+        if calendar_ids is None:
+            calendars = calendars.for_routes(
+                Route.objects.filter(id__in=[route.id for route in routes]).active_on(
+                    when
+                )
+            )
+        return list(calendars.values_list("id", flat=True))
+
+    return cached_ids(
+        "calendars", routes, when, (scotland, calendar_ids is None), get_ids
+    )
 
 
 def get_stop_times(date: date, time: timedelta | None, stop, routes, trip_ids=None):
@@ -69,17 +122,11 @@ def get_stop_times(date: date, time: timedelta | None, stop, routes, trip_ids=No
             )
         )
     else:
-        routes = list(routes.active_on(date))
-
         scotland = stop.pk[:1] == "6" and ":" not in stop.pk and stop.pk[:4].isdigit()
 
         times = times.filter(
-            trip__route__in=routes,
-            trip__calendar__in=list(
-                Calendar.objects.active_on(date, scotland=scotland)
-                .for_routes(routes)
-                .values_list("id", flat=True)
-            ),
+            trip__route__in=get_active_route_ids(routes, date),
+            trip__calendar__in=get_active_calendar_ids(routes, date, scotland),
         )
 
         if time is not None:
@@ -191,7 +238,18 @@ def get_descriptions(routes):
             ]
 
         # join "Holt - Sheringham" and "Sheringham - Cromer" for example
-        # (like dominoes)
+        # (like dominoes), dropping vias
+        if any(
+            parts[-1] == other_parts[0]
+            for parts in origins_and_destinations
+            for other_parts in origins_and_destinations
+            if parts is not other_parts
+        ):
+            origins_and_destinations = list(
+                dict.fromkeys(
+                    (parts[0], parts[-1]) for parts in origins_and_destinations
+                )
+            )
         for i, parts in enumerate(origins_and_destinations):
             for j, other_parts in enumerate(origins_and_destinations[i + 1 :], 1):
                 if parts[0] == other_parts[-1]:
@@ -272,6 +330,13 @@ def get_service_routes(service, when) -> list:
         )
 
     return routes_by_date[when]
+
+
+def is_previous_days_trip(trip, datetime) -> bool:
+    """e.g. a trip starting at 23:59 or 24:10, and it's now 00:05"""
+    datetime = timezone.localtime(datetime)
+    time = timedelta(hours=datetime.hour, minutes=datetime.minute)
+    return trip.start - time > timedelta(hours=12)
 
 
 def get_trip(
@@ -400,6 +465,10 @@ def get_trip(
         score += Case(When(destination, then=1), default=0)
     if origin:
         score += Case(When(origin, then=1), default=0)
+    if journey.route_name:
+        score += Case(
+            When(route__line_name__iexact=journey.route_name, then=1), default=0
+        )
 
     if approximate_datetime:
         start_time = timezone.localtime(datetime)
@@ -449,10 +518,7 @@ def get_trip(
     trips = trips.filter(condition).annotate(score=score).order_by("-score")
 
     if trips:
-        if (
-            trips[0].start >= timedelta(days=1)
-            and timezone.localtime(departure_time or datetime).hour < 12
-        ):
+        if is_previous_days_trip(trips[0], departure_time or datetime):
             date -= timedelta(days=1)
         if len(trips) > 1 and trips[0].score == trips[1].score:
             filtered_trips = trips.active_on(date)

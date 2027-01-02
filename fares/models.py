@@ -27,6 +27,7 @@ class DataSet(models.Model):
         "busstops.Operator", blank=True, through="DataSetOperator"
     )
     datetime = models.DateTimeField(null=True, blank=True)
+    sha1 = models.CharField(max_length=40, blank=True, db_index=True)
     published = models.BooleanField(default=False)
 
     def __str__(self):
@@ -79,8 +80,8 @@ class SalesOfferPackage(models.Model):
     code = models.CharField(max_length=255, blank=True)
     name = models.CharField(max_length=255, blank=True)
     description = models.CharField(max_length=255, blank=True)
-    cash = models.BooleanField(default=False)
-    contactless = models.BooleanField(default=False)
+    # {"onBoard": ["cash", "contactlessPaymentCard"], "mobileDevice": ["debitCard"]}
+    payment_methods = models.JSONField(default=dict, blank=True)
 
     def __str__(self):
         return self.name
@@ -130,6 +131,9 @@ class Tariff(models.Model):
     valid_between = DateTimeRangeField(null=True, blank=True)
     type_of_tariff = models.CharField(max_length=19, choices=TypeOfTariff, blank=True)
     access_zones = models.ManyToManyField("FareZone", blank=True)
+    sales_offer_packages = models.ManyToManyField(
+        SalesOfferPackage, blank=True, through="TariffSalesOfferPackage"
+    )
 
     def __str__(self):
         return self.name
@@ -153,6 +157,18 @@ class TariffOperator(models.Model):
     class Meta:
         db_table = "fares_tariff_operators"
         unique_together = ("tariff", "operator")
+
+
+class TariffSalesOfferPackage(models.Model):
+    tariff = models.ForeignKey(
+        Tariff, models.CASCADE, related_name="tariffsalesofferpackage+"
+    )
+    sales_offer_package = models.ForeignKey(
+        SalesOfferPackage, models.CASCADE, related_name="tariffsalesofferpackage+"
+    )
+
+    class Meta:
+        unique_together = ("tariff", "sales_offer_package")
 
 
 class Price(models.Model):
@@ -199,6 +215,83 @@ class FareTable(models.Model):
         if len(cols) == len(rows) and cols[1:] == rows[:-1]:
             return True
 
+    same_stage_price = None
+
+    @cached_property
+    def staircase(self):
+        """Each stop once on the diagonal, heading both its column (fares from)
+        and its row (fares to). For a table of fares in one direction only
+        (like Stagecoach's), or the same fares in both directions
+        """
+        if self.is_triangular:
+            return
+
+        def get_key(line):
+            # Stagecoach zone codes identify stops visited twice, like on a circular route
+            for suffix in ("@boarding", "@alighting"):
+                if line.code.endswith(suffix):
+                    return line.code.removesuffix(suffix)
+            return line.name
+
+        columns = list(self.column_set.all())
+        column_keys = {column.id: get_key(column) for column in columns}
+        stops = list(column_keys.values())
+        if len(set(stops)) != len(stops):
+            return
+        names = {get_key(column): column.name for column in columns}
+
+        prices = {}
+        for row in self.row_set.all():
+            cells = row.cell_set.all()
+            if not cells:
+                continue
+            key = get_key(row)
+            if key not in names:
+                # insert before the first stop this row has a fare to
+                first_column = min(
+                    cells, key=lambda cell: stops.index(column_keys[cell.column_id])
+                )
+                stops.insert(stops.index(column_keys[first_column.column_id]), key)
+                names[key] = row.name
+            for cell in cells:
+                prices[key, column_keys[cell.column_id]] = cell.price
+
+        if not prices:
+            return
+        position = {stop: i for i, stop in enumerate(stops)}
+        for (a, b), price in list(prices.items()):
+            if position[a] > position[b]:
+                # a fare in the other direction, only if it's the same
+                if prices.get((b, a)) != price:
+                    return
+                del prices[a, b]
+        # fares within a stage aren't shown in the staircase (they'd look misaligned),
+        # but if they're all the same, say so once
+        same_stage_prices = {
+            prices[stop, stop].amount for stop in stops if (stop, stop) in prices
+        }
+        if len(same_stage_prices) == 1 and all(
+            (stop, stop) in prices for stop in stops
+        ):
+            self.same_stage_price = prices[stops[0], stops[0]]
+
+        ids = [f"fare-table-{self.id}-{i}" for i in range(len(stops))]
+        return [
+            {
+                "name": names[stop],
+                "id": ids[i],
+                "colspan": len(stops) - i,
+                "cells": [
+                    {
+                        "price": prices.get((stops[j], stop)),
+                        "headers": f"{ids[j]} {ids[i]}",
+                    }
+                    for j in range(i)
+                ],
+            }
+            for i, stop in enumerate(stops)
+        ]
+
     def columns(self):
         return self.column_set.all()
 
@@ -213,6 +306,13 @@ class FareTable(models.Model):
             for i, row in enumerate(rows, start=1):
                 row.colspan = i
             rows.reverse()
+        else:
+            # rows may be out of order (e.g. stops added when a route was extended)
+            column_order = {col.name: col.order for col in cols.values()}
+            if len(column_order) == len(cols) and all(
+                column_order.get(row.name) is not None for row in rows
+            ):
+                rows.sort(key=lambda row: column_order[row.name])
 
         return rows
 

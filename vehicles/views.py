@@ -264,6 +264,17 @@ def operator_vehicles(request, slug=None, group_slug=None):
     )
 
     if not vehicles:
+        if not group:
+            alternative = (
+                Operator.objects.filter(
+                    operatorcode__code=operator.slug,
+                    operatorcode__source__name="slug",
+                )
+                .only("slug")
+                .first()
+            )
+            if alternative:
+                return redirect("operator_vehicles", alternative.slug)
         raise Http404
 
     vehicles = sorted(vehicles, key=get_vehicle_order)
@@ -574,28 +585,29 @@ def get_vehicle_locations(
     )
 
     # get vehicles from the database IF they have unexpired locations AND weren't in the cache
-    try:
-        vehicles = (
-            Vehicle.objects.select_related("vehicle_type")
-            .annotate(
-                feature_names=features_string_agg,
-                service_line_name=F("latest_journey__trip__route__line_name"),
-                service_slug=F("latest_journey__service__slug"),
-                colour=F("livery__colour"),
-                service_colour=F("latest_journey__service__colour__background"),
-            )
-            .defer("data", "latest_journey_data")
-        ).in_bulk(
-            [
-                vehicle_id
-                for vehicle_id, item in zip(vehicle_ids, vehicle_locations)
-                if item
-                and "vehicle" not in item
-                and f"journey{item['journey_id']}" not in journeys
-            ]
-        )
-    except OperationalError:
-        vehicles = {}
+    uncached_vehicle_ids = [
+        vehicle_id
+        for vehicle_id, item in zip(vehicle_ids, vehicle_locations)
+        if item
+        and "vehicle" not in item
+        and f"journey{item['journey_id']}" not in journeys
+    ]
+    vehicles = {}
+    if uncached_vehicle_ids:
+        try:
+            vehicles = (
+                Vehicle.objects.select_related("vehicle_type")
+                .annotate(
+                    feature_names=features_string_agg,
+                    service_line_name=F("latest_journey__trip__route__line_name"),
+                    service_slug=F("latest_journey__service__slug"),
+                    colour=F("livery__colour"),
+                    service_colour=F("latest_journey__service__colour__background"),
+                )
+                .defer("data", "latest_journey_data")
+            ).in_bulk(uncached_vehicle_ids)
+        except OperationalError:
+            pass
 
     locations = []
     journeys_to_cache_later = {}
@@ -780,6 +792,8 @@ def vehicles_json(request) -> JsonResponse:
         return cachable_400()
 
     response = JsonResponse(locations)
+    if not request.GET:
+        patch_cache_control(response, s_maxage=10)  # Cloudflare
 
     return respond_conditionally(request, response)
 
@@ -1007,8 +1021,12 @@ def journeys_list(request, journeys, service=None, vehicle=None) -> dict:
 
     # "Track this bus" button
     if vehicle and vehicle.latest_journey_id:
-        if redis_client and redis_client.get(f"vehicle{vehicle.id}"):
-            context["tracking"] = f"/map#journey={vehicle.latest_journey_id}"
+        if (
+            redis_client
+            and (location := redis_client.get(f"vehicle{vehicle.id}"))
+            and (journey_id := decode(location).get("journey_id"))
+        ):
+            context["tracking"] = f"/map#journey={journey_id}"
 
         predictions = None
         last_trip = None
@@ -1380,7 +1398,7 @@ def edit_vehicle(request, **kwargs):
     else:
         context["breadcrumb"] = [vehicle]
 
-    response = render(
+    return render(
         request,
         "edit_vehicle.html",
         {
@@ -1390,11 +1408,6 @@ def edit_vehicle(request, **kwargs):
             "vehicle": vehicle,
         },
     )
-
-    # for the ImgBB upload widget
-    response["Cross-Origin-Opener-Policy"] = "unsafe-none"
-
-    return response
 
 
 @require_POST
@@ -1542,8 +1555,12 @@ def siri_get(request, **kwargs):
     last_post = cache.get(last_post_key)
 
     content_type = last_post["headers"].get("content-type")
-    if content_type not in ("application/json", "application/xml", "text/xml"):
-        content_type = "text_plain"
+    if content_type not in (
+        "application/json",
+        "text/xml",
+        "application/xml; charset=UTF-8",
+    ):
+        content_type = "text/plain"
 
     return HttpResponse(last_post["body"], content_type=content_type)
 

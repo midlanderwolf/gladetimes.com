@@ -18,6 +18,7 @@ from .models import (
     District,
     Locality,
     Operator,
+    OperatorCode,
     PaymentMethod,
     Region,
     Service,
@@ -245,6 +246,12 @@ class ViewsTests(TestCase):
 
         response = self.client.get("/search?q=sandwich+deal")
         self.assertContains(response, "<b>Sandwich</b> - <b>Deal</b>")
+
+        Service.objects.update(description="Sandwich <img src=x onerror=alert(1)> Deal")
+        response = self.client.get("/search?q=sandwich+deal")
+        self.assertContains(
+            response, "<b>Sandwich</b> &lt;img src=x onerror=alert(1)&gt; <b>Deal</b>"
+        )
         self.assertContains(
             response,
             '<li><a rel="next nofollow" href="?q=sandwich+deal&amp;page=2#services">2</a></li>',
@@ -431,6 +438,16 @@ class ViewsTests(TestCase):
         with self.assertNumQueries(1):
             response = self.client.get("/operators/POOP")
             self.assertEqual(response.status_code, 404)
+
+    def test_operator_slug_redirect(self):
+        """An operator with no services should redirect to an operator with its slug as an old slug"""
+        OperatorCode.objects.create(
+            operator=self.chariots,
+            source=DataSource.objects.create(name="slug"),
+            code="nu-venture",
+        )
+        response = self.client.get("/operators/nu-venture")
+        self.assertRedirects(response, "/operators/ainsleys-chariots")
 
     def test_service(self):
         response = self.client.get("/services/45c-holt-norwich")

@@ -1,7 +1,7 @@
 """Tests for live departures"""
 
 from datetime import datetime
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import time_machine
 import vcr
@@ -142,12 +142,22 @@ class LiveDeparturesTest(TestCase):
         )
         journey = VehicleJourney.objects.create(
             vehicle=vehicle_2,
+            code="420022",
             datetime="2016-07-26T17:00:00Z",
             date="2016-07-26",
             source=self.source,
         )
         vehicle_2.latest_journey = journey
         vehicle_2.save(update_fields=["latest_journey"])
+        # same trip, but yesterday - stopped tracking, so no link
+        vehicle_1.latest_journey = VehicleJourney.objects.create(
+            vehicle=vehicle_1,
+            code="420023",
+            datetime="2016-07-25T17:00:00Z",
+            date="2016-07-25",
+            source=self.source,
+        )
+        vehicle_1.save(update_fields=["latest_journey"])
 
         with (
             override_settings(TFL={}),
@@ -220,6 +230,42 @@ class LiveDeparturesTest(TestCase):
         )
 
     @time_machine.travel("2019-02-09T10:00:00Z")
+    def test_tfl_platform(self):
+        stop = StopPoint(
+            atco_code="9400ZZLUGPK3",
+            stop_type="PLT",
+            stop_area_id="940GZZLUGPK",
+            indicator="Southbound Platform 6",
+        )
+        arrivals = [
+            {
+                "expectedArrival": "2026-12-07T07:00:00Z",
+                "lineName": line_name,
+                "destinationName": f"{destination} Underground Station",
+                "destinationNaptanId": destination_id,
+                "platformName": platform,
+                "modeName": "tube",
+            }
+            for line_name, destination, destination_id, platform in (
+                ("Jubilee", "Stratford", "940GZZLUSTD", "Southbound - Platform 6"),
+                ("Jubilee", "Stanmore", "940GZZLUSTM", "Northbound - Platform 5"),
+                ("Jubilee", "Green Park", "940GZZLUGPK", "Southbound - Platform 6"),
+                ("Piccadilly", "Cockfosters", "940GZZLUCKS", "Eastbound - Platform 2"),
+            )
+        ]
+        response = Mock(json=Mock(return_value=arrivals))
+
+        departures = sources.TflDepartures(stop, [Service(line_name="Jubilee")])
+        rows = departures.departures_from_response(response)
+        self.assertEqual(["Stratford"], [row["destination"] for row in rows])
+
+        # no platform matches, so show all Jubilee line departures
+        stop.indicator = "Southbound Platform 7"
+        rows = departures.departures_from_response(response)
+        self.assertEqual(
+            ["Stratford", "Stanmore"], [row["destination"] for row in rows]
+        )
+
     def test_timetable_departures_vehicle_journey(self):
         """if a trip has multiple journeys (e.g. another vehicle took over),
         link to the latest"""
@@ -244,7 +290,7 @@ class LiveDeparturesTest(TestCase):
             self.worcester_stop,
             [self.trip.route.service],
             datetime.fromisoformat("2019-02-09T10:00:00Z"),
-            Route.objects.filter(id=self.trip.route_id),
+            Route.objects.filter(id=self.trip.route_id).with_service_modified_at(),
         ).get_departures()
 
         self.assertEqual(departures[0]["vehicle"], vehicle_2)

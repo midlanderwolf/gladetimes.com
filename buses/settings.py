@@ -1,11 +1,14 @@
 """These settings rely on various environment variables being set"""
 
-import logging
 import os
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import dj_database_url
+from django.utils.csp import CSP
+from redis.asyncio.retry import Retry
+from redis.backoff import ExponentialWithJitterBackoff
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 SECRET_KEY = os.environ.get("SECRET_KEY", "")
@@ -57,7 +60,6 @@ if TEST:
     socket.socket.connect = connect
 
 INSTALLED_APPS = [
-    "daphne",
     "channels",
     "accounts",
     "busstops",
@@ -90,6 +92,9 @@ INSTALLED_APPS = [
     "turnstile",
     "django_http_compression",
 ]
+if DEBUG:
+    # runserver with websockets
+    INSTALLED_APPS.insert(0, "daphne")
 
 
 MIDDLEWARE = [
@@ -111,6 +116,9 @@ MIDDLEWARE = [
 # For same-origin requests, the full referrer is useful (e.g. for the contact form)
 SECURE_REFERRER_POLICY = "strict-origin-when-cross-origin"
 
+# allow popups for ads and ImgBB widget
+SECURE_CROSS_ORIGIN_OPENER_POLICY = "same-origin-allow-popups"
+
 SECURE_BROWSER_XSS_FILTER = True
 SECURE_PROXY_SSL_HEADER = ("HTTP_CF_VISITOR", '{"scheme":"https"}')
 SECURE_HSTS_SECONDS = 31536000
@@ -120,7 +128,20 @@ SECURE_REDIRECT_EXEMPT = [r"^version$"]
 
 SECURE_CSP = {
     "upgrade-insecure-requests": not DEBUG,
+    "object-src": [CSP.SELF],
+    "base-uri": [CSP.NONE],
 }
+
+REPORTING_ENDPOINTS = None
+if SENTRY_DSN := os.environ.get("SENTRY_DSN"):
+    dsn = urlsplit(SENTRY_DSN)
+    REPORTING_ENDPOINTS = f'csp="{dsn.scheme}://{dsn.hostname}/api{dsn.path}/security/?sentry_key={dsn.username}"'
+    SECURE_CSP["report-to"] = "csp"
+
+PERMISSIONS_POLICY = (
+    "geolocation=(self), camera=(), microphone=(), midi=(), clipboard-read=(), "
+    "usb=(), serial=(), hid=(), bluetooth=(), payment=(), browsing-topics=(), unload=()"
+)
 
 CORS_ALLOW_ALL_ORIGINS = True
 CORS_URLS_REGEX = r"(^\/(api\/|(vehicles|stops)\.json)|.*\/journeys\/.*)"
@@ -201,7 +222,14 @@ if REDIS_URL:
         "default": {
             "BACKEND": "channels_redis.pubsub.RedisPubSubChannelLayer",
             "CONFIG": {
-                "hosts": [{"address": REDIS_URL, "socket_timeout": 10}],
+                "hosts": [
+                    {
+                        "address": REDIS_URL,
+                        "socket_timeout": 10,
+                        # reconnect when the idle pubsub connection has been dropped
+                        "retry": Retry(ExponentialWithJitterBackoff(), 3),
+                    }
+                ],
             },
         },
         "bod_avl": {
@@ -218,6 +246,11 @@ STATIC_URL = "/static/"
 STATIC_ROOT = os.environ.get("STATIC_ROOT", BASE_DIR / "staticfiles")
 MEDIA_URL = "/media/"
 MEDIA_ROOT = BASE_DIR / "media"
+DATA_DIR = os.environ.get("DATA_DIR")
+if DATA_DIR:
+    DATA_DIR = Path(DATA_DIR)
+else:
+    DATA_DIR = BASE_DIR / "data"
 STORAGES = {
     "default": {
         "BACKEND": "django.core.files.storage.InMemoryStorage",
@@ -248,7 +281,7 @@ STORAGES = {
     else {
         "BACKEND": "django.core.files.storage.FileSystemStorage",
         "OPTIONS": {
-            "location": BASE_DIR / "archive",
+            "location": DATA_DIR,
         },
     },
     "staticfiles": {
@@ -334,6 +367,7 @@ TIME_ZONE = "Europe/London"
 USE_TZ = True
 USE_I18N = False
 LANGUAGE_CODE = "en-gb"
+FORMAT_MODULE_PATH = "buses.formats"
 
 
 def traces_sampler(context):
@@ -370,11 +404,7 @@ if not TEST:  # pragma: nocover
         import sentry_sdk
         from sentry_sdk.integrations.django import DjangoIntegration
         from sentry_sdk.integrations.huey import HueyIntegration
-        from sentry_sdk.integrations.logging import (
-            LoggingIntegration,
-            ignore_logger,
-            ignore_logger_for_sentry_logs,
-        )
+        from sentry_sdk.integrations.logging import ignore_logger
         from sentry_sdk.integrations.redis import RedisIntegration
 
         sentry_sdk.init(
@@ -383,9 +413,7 @@ if not TEST:  # pragma: nocover
                 DjangoIntegration(signals_spans=False),
                 RedisIntegration(),
                 HueyIntegration(),
-                LoggingIntegration(sentry_logs_level=logging.WARNING),
             ],
-            enable_logs=True,
             ignore_errors=[KeyboardInterrupt, RuntimeError],
             release=os.environ.get("COMMIT_HASH")
             or os.environ.get("KAMAL_CONTAINER_NAME"),
@@ -395,8 +423,6 @@ if not TEST:  # pragma: nocover
             _experiments={"max_spans": 10000},
             send_default_pii=False,
         )
-        ignore_logger_for_sentry_logs("django.request")
-        ignore_logger_for_sentry_logs("django.security.DisallowedHost")
         ignore_logger("django.security.DisallowedHost")
 
     LOGGING = {
@@ -410,6 +436,9 @@ if not TEST:  # pragma: nocover
         "root": {
             "handlers": ["console"],
             "level": "INFO",
+        },
+        "loggers": {
+            "huey": {"propagate": False},
         },
     }
 
@@ -441,11 +470,6 @@ UMAMI_WEBSITE_ID = os.environ.get("UMAMI_WEBSITE_ID")
 NEW_VEHICLE_WEBHOOK_URL = os.environ.get("NEW_VEHICLE_WEBHOOK_URL")
 NEW_LICENSE_WEBHOOK_URL = os.environ.get("NEW_LICENSE_WEBHOOK_URL")
 
-DATA_DIR = os.environ.get("DATA_DIR")
-if DATA_DIR:
-    DATA_DIR = Path(DATA_DIR)
-else:
-    DATA_DIR = BASE_DIR / "data"
 TNDS_DIR = DATA_DIR / "TNDS"
 
 AVL_ARCHIVE_DIR = DATA_DIR / "avl"

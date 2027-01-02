@@ -84,3 +84,55 @@ class GetTripTest(TestCase):
         self.assertFalse(trip.calendar.thu)
         self.assertFalse(trip.calendar.fri)
         self.assertTrue(trip.calendar.sat)
+
+    def test_line_name(self):
+        source = DataSource.objects.get()
+        calendar = Calendar.objects.create(start_date="2025-07-01", sun=True)
+        service = Service.objects.create(line_name="X44")
+        route_44 = Route.objects.create(
+            line_name="44", code="44", service=service, source=source
+        )
+        route_x41 = Route.objects.create(
+            line_name="X41", code="X41", service=service, source=source
+        )
+        for route in (route_44, route_x41):
+            Trip.objects.create(
+                route=route,
+                ticket_machine_code="1245",
+                start="12:45:00",
+                end="13:05:00",
+                calendar=calendar,
+            )
+
+        journey = VehicleJourney(
+            service=service,
+            route_name="X41",
+            code="1245",
+            datetime=datetime(2025, 7, 13, 11, 50, tzinfo=UTC),
+        )
+        self.assertEqual(journey.get_trip().route, route_x41)
+
+        journey.route_name = "44"
+        self.assertEqual(journey.get_trip().route, route_44)
+
+    def test_approximate_before_midnight(self):
+        """A trip starting at 23:59, and a bus that's first seen at 00:01"""
+        source = DataSource.objects.get()
+        service = Service.objects.create(line_name="N25")
+        route = Route.objects.create(
+            line_name="N25", code="N25", service=service, source=source
+        )
+        trip = Trip.objects.create(route=route, start="23:59:00", end="24:41:00")
+
+        journey = VehicleJourney(
+            service=service, datetime=datetime(2026, 11, 21, 0, 1, tzinfo=UTC)
+        )
+        self.assertEqual(journey.get_trip(approximate_datetime=True), trip)
+        self.assertEqual(str(journey.date), "2026-11-20")
+
+        # bus first seen at 23:58
+        journey = VehicleJourney(
+            service=service, datetime=datetime(2026, 11, 20, 23, 58, tzinfo=UTC)
+        )
+        self.assertEqual(journey.get_trip(approximate_datetime=True), trip)
+        self.assertEqual(str(journey.date), "2026-11-20")

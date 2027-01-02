@@ -39,6 +39,17 @@ TIMING_STATUS_CHOICES = (
 SERVICE_ORDER_REGEX = re.compile(r"(\D*)(\d*)(\D*)")
 
 
+def drives_on_left(point):
+    """British Isles and Channel Islands, but not the nearby bits of France"""
+    lon, lat = point.x, point.y
+    return (
+        -11 < lon < 2
+        and 49.1 < lat < 61
+        and not (lat < 50.5 and lon > -2)  # Normandy, Picardy
+        and not (lat < 51.05 and lon > 1.45)  # Pas-de-Calais
+    )
+
+
 class SearchMixin:
     def update_search_vector(self):
         instance = self._meta.default_manager.with_documents().get(pk=self.pk)
@@ -283,7 +294,7 @@ class DataSource(models.Model):
                     url = "https://data.bus-data.dft.gov.uk/coach/download"
                     text = "the Bus Open Data Service (BODS)"
                 case _:
-                    url = "https://www.travelinedata.org.uk/"
+                    url = "https://www.travelinedata.org.uk/traveline-open-data"
                     text = "the Traveline National Dataset (TNDS)"
         elif url:
             text = self.get_nice_name()
@@ -338,7 +349,7 @@ class DataSource(models.Model):
     def save_to_archive(self, path):
         with open(path, "rb") as open_file:
             try:
-                storages["archive"].save(self.get_archive_path(), open_file)
+                return storages["archive"].save(self.get_archive_path(), open_file)
             except Exception:
                 # archiving is not essential - don't fail the whole import
                 logging.getLogger(__name__).exception("error archiving %s", path)
@@ -366,7 +377,9 @@ class StopPoint(models.Model):
 
     latlong = models.PointField(null=True, blank=True)
 
-    parents = models.ManyToManyField("self", blank=True)
+    parents = models.ManyToManyField(
+        "self", symmetrical=False, related_name="children", blank=True
+    )
     stop_area = models.ForeignKey(StopArea, models.SET_NULL, null=True, blank=True)
     locality = models.ForeignKey("Locality", models.SET_NULL, null=True, blank=True)
     suburb = models.CharField(max_length=48, blank=True)
@@ -430,6 +443,8 @@ class StopPoint(models.Model):
     admin_area = models.ForeignKey("AdminArea", models.SET_NULL, null=True, blank=True)
     active = models.BooleanField(db_index=True)
 
+    replaced_by = models.ForeignKey("self", models.SET_NULL, null=True, blank=True)
+
     created_at = models.DateTimeField(null=True, blank=True)
     modified_at = models.DateTimeField(null=True, blank=True)
     revision_number = models.PositiveSmallIntegerField(null=True, blank=True)
@@ -462,6 +477,16 @@ class StopPoint(models.Model):
         }
         return headings.get(self.bearing)
 
+    def get_street_view_heading(self):
+        """Face the stop from the road"""
+        heading = self.get_heading()
+        if heading is not None:
+            if drives_on_left(self.latlong):
+                heading -= 90
+            else:
+                heading += 90
+            return heading % 360
+
     prepositions = {
         "opp": "opposite",
         "adj": "adjacent to",
@@ -478,16 +503,14 @@ class StopPoint(models.Model):
     }
 
     def get_unqualified_name(self):
-        if self.indicator:
-            if (
-                " " in self.indicator
-                and self.indicator.lower() in self.common_name.lower()
-            ):
-                return self.common_name  # not 'Bus Station stand V (Stand V)'
-            return f"{self.common_name} ({self.indicator})"
+        common_name = self.common_name
         if self.atco_code[:3] == "940":
-            return self.common_name.replace(" Underground Station", "")
-        return self.common_name
+            common_name = common_name.replace(" Underground Station", "")
+        if self.indicator:
+            if " " in self.indicator and self.indicator.lower() in common_name.lower():
+                return common_name  # not 'Bus Station stand V (Stand V)'
+            return f"{common_name} ({self.indicator})"
+        return common_name
 
     def get_arrow(self):
         if self.bearing:
@@ -496,6 +519,8 @@ class StopPoint(models.Model):
 
     def get_qualified_name(self, short=True):
         name = self.get_unqualified_name()
+        if self.atco_code[:3] == "940" and self.common_name.endswith("Station"):
+            return name  # not 'Brondesbury Kilburn Underground Station'
         if self.locality:
             locality_name = self.locality.name.replace(" Town Centre", "").replace(
                 " City Centre", ""
@@ -539,8 +564,8 @@ class StopPoint(models.Model):
                 return self.indicator
 
             parts = self.indicator.split()
-            if len(parts) == 2 and len(parts[1]) < 3:
-                a, b = parts
+            if len(parts) in (2, 3) and len(parts[-1]) < 3:
+                a, b = parts[-2:]  # 'Platform 1' or 'Westbound Platform 1'
                 match a.lower():
                     case "stop" | "bay" | "stand" | "stance" | "gate" | "platform":
                         return b
@@ -777,6 +802,15 @@ class ServiceColour(models.Model):
             self.foreground,
             self.name or "-",
         )
+
+    def css(self):
+        return f"""
+.colour-{self.id} {{
+    background: {self.background};
+    border-color: {self.border or self.foreground};
+    color: {self.foreground};
+}}
+"""
 
 
 class ServiceQuerySet(models.QuerySet):
@@ -1066,7 +1100,7 @@ class Service(models.Model):
         cache_key += [str(r.id) for r in timetable.current_routes]
 
         if timetable.calendar:
-            cache_key += str(timetable.calendar.id)
+            cache_key.append(str(timetable.calendar.id))
         elif timetable.calendars:
             cache_key += [str(calendar_id) for calendar_id in timetable.calendar_ids]
 
@@ -1144,7 +1178,14 @@ class Service(models.Model):
                     existing.delete()
                 StopUsage.objects.bulk_create(proposed)
 
+    def apply_overrides(self):
+        for o in self.serviceoverride_set.all():
+            setattr(self, o.field, o.value)
+
     def update_description(self):
+        if self.serviceoverride_set.filter(field="description").exists():
+            return
+
         routes = self.route_set.all()
 
         inbound_outbound_descriptions, origins_and_destinations = get_descriptions(
@@ -1201,6 +1242,11 @@ class ServiceOverride(models.Model):
 
     def __str__(self):
         return f"{self.field} {self.value}"
+
+    def save(self, *args, **kwargs):
+        super().save(*args, **kwargs)
+        setattr(self.service, self.field, self.value)
+        self.service.save(update_fields=[self.field])
 
 
 class ServiceLink(models.Model):

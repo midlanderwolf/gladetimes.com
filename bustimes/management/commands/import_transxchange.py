@@ -42,7 +42,7 @@ from busstops.models import (
 )
 from busstops.utils import get_coord_transform, get_datetime
 from disruptions.models import AffectedJourney
-from vehicles.models import VehicleJourney, get_text_colour
+from vehicles.models import VehicleJourney, get_text_colour, normalise_colour
 from vosa.models import Registration
 
 from ...models import (
@@ -623,6 +623,8 @@ class Command(BaseCommand):
         self.notes = {}
         self.garages = {}
         self.today = localdate()
+        self.task_service_ids = set()
+        self.task_route_ids = set()
 
     @cached_property
     def service_overrides(self):
@@ -755,6 +757,7 @@ class Command(BaseCommand):
                         Q(end_date=None) | Q(end_date__gte=self.today),
                         revision_number__lt=OuterRef("revision_number"),
                         service_code=OuterRef("service_code"),
+                        service__isnull=False,
                     )
                 ),
                 end_date__lt=self.today,
@@ -846,14 +849,25 @@ class Command(BaseCommand):
 
         return flat_path
 
-    def start_task(self):
+    def start_task(self, path=None, comment=""):
         self.task = ImportTask.objects.create(
-            source=self.source, started_at=datetime.datetime.now(tz=datetime.UTC)
+            source=self.source,
+            started_at=datetime.datetime.now(tz=datetime.UTC),
+            file_size=path.stat().st_size if path else None,
+            comment=comment,
         )
+        # service_ids and route_ids can span several tasks (import_passenger)
+        self.task_service_ids = set()
+        self.task_route_ids = set()
 
     def finish_task(self):
         self.task.finished_at = datetime.datetime.now(tz=datetime.UTC)
-        self.task.save(update_fields=["finished_at"])
+        self.task.services = len(self.task_service_ids)
+        self.task.routes = len(self.task_route_ids)
+        self.task.trips = Trip.objects.filter(route__in=self.task_route_ids).count()
+        self.task.save(
+            update_fields=["finished_at", "services", "routes", "trips", "file"]
+        )
 
     def handle_archive(self, archive_path: Path, filenames):
         self.service_ids = set()
@@ -863,7 +877,7 @@ class Command(BaseCommand):
 
         self.set_region(basename)
 
-        self.start_task()
+        self.start_task(archive_path)
 
         self.source.datetime = datetime.datetime.fromtimestamp(
             os.path.getmtime(archive_path), datetime.UTC
@@ -904,7 +918,7 @@ class Command(BaseCommand):
 
         self.source.save(update_fields=["datetime"])
 
-        self.source.save_to_archive(archive_path)
+        self.task.file = self.source.save_to_archive(archive_path) or ""
 
         self.finish_task()
 
@@ -1083,9 +1097,23 @@ class Command(BaseCommand):
                     )
                 )
             else:
-                if bank_holiday_name == "HolidaysOnly":
-                    bank_holiday_name = "AllBankHolidays"
                 yield self.get_bank_holiday(bank_holiday_name)
+
+    def get_christmas_eve_calendar(self, operating_period):
+        calendar_hash = f"ChristmasEve{operating_period}"
+        if calendar_hash not in self.calendar_cache:
+            calendar = Calendar.objects.create(
+                start_date=operating_period.start,
+                end_date=operating_period.end,
+                source=self.source,
+            )
+            CalendarBankHoliday.objects.create(
+                calendar=calendar,
+                bank_holiday=self.get_bank_holiday("ChristmasEve"),
+                operation=True,
+            )
+            self.calendar_cache[calendar_hash] = calendar
+        return self.calendar_cache[calendar_hash]
 
     def get_calendar(self, operating_profile, operating_period):
         calendar_hash = f"{operating_profile.hash}{operating_period}"
@@ -1242,8 +1270,13 @@ class Command(BaseCommand):
         positioning_links = []
         trip_notes = []
         stop_time_notes = []
+        seen_journeys = set()
 
         for i, journey in enumerate(journeys):
+            first_stop_time = len(stop_times)
+            first_trip_note = len(trip_notes)
+            first_stop_time_note = len(stop_time_notes)
+
             calendar = None
             if journey.operating_profile:
                 calendar = self.get_calendar(
@@ -1254,6 +1287,13 @@ class Command(BaseCommand):
                     journey.journey_pattern.operating_profile,
                     txc_service.operating_period,
                 )
+            elif (
+                journey.code
+                and journey.code.endswith("-UM")
+                and route.code.startswith("twm_")
+            ):
+                # TfWM's Christmas Eve variant, exported without its OperatingProfile
+                calendar = self.get_christmas_eve_calendar(txc_service.operating_period)
             elif txc_service.operating_profile:
                 if not default_calendar:
                     default_calendar = self.get_calendar(
@@ -1360,6 +1400,32 @@ class Command(BaseCommand):
                 stop_time.departure = None
 
             trip.end = stop_time.arrival_or_departure()
+
+            # identical apart from VehicleJourneyCode etc (Stagecoach West)
+            key = (
+                id(calendar),
+                trip.inbound,
+                trip.ticket_machine_code,
+                trip.block,
+                id(trip.operator),
+                trip.garage_id,
+                trip.vehicle_type_id,
+                tuple(journey.notes.items()),
+                journey.frequency_interval,
+                tuple(id(tn.note) for tn in trip_notes[first_trip_note:]),
+                tuple(
+                    (st.stop_id, st.arrival, st.departure, st.pick_up, st.set_down)
+                    for st in stop_times[first_stop_time:]
+                ),
+            )
+            if key in seen_journeys:
+                del stop_times[first_stop_time:]
+                del stop_time_blanks[first_stop_time:]
+                del trip_notes[first_trip_note:]
+                del stop_time_notes[first_stop_time_note:]
+                continue
+            seen_journeys.add(key)
+
             trips.append(trip)
 
             for end, link in (
@@ -1400,6 +1466,8 @@ class Command(BaseCommand):
                         stop_time.timing_point = False
 
             for note_code, note_text in journey.notes.items():
+                if self.region_id == "NI" and re.fullmatch(r"VN\d+", note_code):
+                    continue  # Translink's restatement of the operating profile
                 note = self.get_note(note_code, note_text)
                 if not (
                     # trip_notes
@@ -1748,21 +1816,31 @@ class Command(BaseCommand):
             if service_code:
                 service.service_code = service_code
 
-            if description and (
-                not service.description
-                or "Origin - " not in description
-                and " - Destination" not in description
+            # don't let expired files' descriptions overwrite current ones
+            keep_description = skip_journeys and bool(service.description)
+
+            if (
+                description
+                and not keep_description
+                and (
+                    not service.description
+                    or "Origin - " not in description
+                    and " - Destination" not in description
+                )
             ):
                 service.description = description
 
             if line.colour:
-                background = f"#{line.colour}"
-                foreground = get_text_colour(background) or "#000"
-                service.colour, _ = ServiceColour.objects.get_or_create(
-                    background=background,
-                    foreground=foreground,
-                    use_name_as_brand=False,
-                )
+                background = normalise_colour(f"#{line.colour}")
+                foreground = normalise_colour(get_text_colour(background) or "#000")
+                lookup = {
+                    "background": background,
+                    "foreground": foreground,
+                    "use_name_as_brand": False,
+                }
+                service.colour = ServiceColour.objects.filter(**lookup).order_by(
+                    "id"
+                ).first() or ServiceColour.objects.create(**lookup)
             elif service_code and service.mode == "bus" and service_code[:4] == "tfl_":
                 # London bus red
                 service.colour_id = 452
@@ -1819,7 +1897,7 @@ class Command(BaseCommand):
 
             # inbound and outbound descriptions
 
-            if (
+            if not keep_description and (
                 line.outbound_description != line.inbound_description
                 or txc_service.origin in STUPID_ORIGINS_DESTINATIONS
             ):
@@ -1848,6 +1926,7 @@ class Command(BaseCommand):
                 service.operator.add(*operators.values())
 
             self.service_ids.add(service.id)
+            self.task_service_ids.add(service.id)
 
             journey = journeys[0]
 
@@ -1969,6 +2048,9 @@ class Command(BaseCommand):
                     logger.warning(
                         f"{filename} has {operators} but unexpected filename format"
                     )
+            # thrice wise, Merseytravel
+            elif route_code.startswith("mer_"):
+                route_defaults["revision_number_context"] = route_defaults["line_name"]
             # detect TransMach data too, and do likewise
             elif "_" in route_code and route_code.endswith(".xml"):
                 parts = route_code.split("_")
@@ -1978,10 +2060,6 @@ class Command(BaseCommand):
                     and parts[0] == line.line_name.upper()
                 ):
                     route_defaults["revision_number_context"] = parts[0]
-                    logger.info(f"{filename} looks like TransMach")
-            # thrice wise, Merseytravel
-            elif route_code.startswith("mer_"):
-                route_defaults["revision_number_context"] = route_defaults["line_name"]
 
             if file_hash:
                 route_defaults["file_hash"] = file_hash
@@ -2011,6 +2089,7 @@ class Command(BaseCommand):
                         route_defaults, id=existing_route.id
                     )
                     self.route_ids.add(route.id)
+                    self.task_route_ids.add(route.id)
                     # file hasn't changed, so we don't need to re-load journeys
                     continue
 
@@ -2019,6 +2098,7 @@ class Command(BaseCommand):
             )
 
             self.route_ids.add(route.id)
+            self.task_route_ids.add(route.id)
 
             if not skip_journeys:
                 self.handle_journeys(

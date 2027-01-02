@@ -1,6 +1,7 @@
 import datetime
 import graphlib
 import re
+from collections import defaultdict
 from copy import copy
 from dataclasses import dataclass
 from difflib import Differ
@@ -14,8 +15,13 @@ from django.utils.timezone import localdate
 from sql_util.utils import Exists
 
 from .formatting import format_timedelta
-from .models import Calendar, Note, Route, StopTime, Trip, chain_split_trips
-from .utils import get_descriptions, is_wrong_way_round
+from .models import Calendar, Note, StopTime, Trip, chain_split_trips
+from .utils import (
+    get_active_calendar_ids,
+    get_active_route_ids,
+    get_descriptions,
+    is_wrong_way_round,
+)
 
 differ = Differ(charjunk=lambda _: True)
 
@@ -67,11 +73,27 @@ class Timetable:
         self.operators = operators
         self.loose_trip_chaining = loose_trip_chaining
 
-        routes = list(routes.order_by("id").select_related("source"))
+        routes = list(
+            routes.order_by("id").select_related("source").with_service_modified_at()
+        )
         # today where the service runs (e.g. Las Vegas), not necessarily in London
         self.today = localdate(
             timezone=next((route.timezone for route in routes if route.timezone), None)
         )
+        if not date and any(route.revision_number for route in routes):
+            # drop routes superseded by a higher revision as of today
+            active = set(get_active_route_ids(routes, self.today))
+            routes = [
+                route
+                for route in routes
+                if route.id in active
+                or route.version_id
+                or route.start_date
+                and route.start_date > self.today
+                or not active
+                and route.end_date
+                and route.end_date < self.today
+            ]
         self.routes = self.current_routes = routes
         # self.current_routes is a subset of self.routes
         self.yesterday = None
@@ -107,6 +129,8 @@ class Timetable:
                         ],
                     ),
                     default=[],
+                    distinct=True,
+                    order_by="calendarbankholiday__bank_holiday__bankholidaydate__date",
                 ),
                 bank_holiday_exclusions=ArrayAgg(
                     "calendarbankholiday__bank_holiday__bankholidaydate__date",
@@ -118,6 +142,8 @@ class Timetable:
                         ],
                     ),
                     default=[],
+                    distinct=True,
+                    order_by="calendarbankholiday__bank_holiday__bankholidaydate__date",
                 ),
             )
             .prefetch_related("calendardate_set")
@@ -151,24 +177,19 @@ class Timetable:
         # consider revision numbers:
         if self.date:
             revisions = any(route.revision_number for route in routes)
-            routes_qs = Route.objects.filter(
-                id__in=[route.id for route in routes]
-            ).select_related("source")
-            self.current_routes = routes_qs.active_on(self.date, revisions)
             self.yesterday = self.date - datetime.timedelta(days=1)
-            self.yesterday_routes = routes_qs.active_on(self.yesterday, revisions)
+            current = set(get_active_route_ids(routes, self.date, revisions))
+            yesterday = set(get_active_route_ids(routes, self.yesterday, revisions))
+            self.current_routes = [route for route in routes if route.id in current]
+            self.yesterday_routes = [route for route in routes if route.id in yesterday]
 
         if not self.calendar and self.calendars:
             calendar_ids = [calendar.id for calendar in self.calendars]
-            self.calendar_ids = list(
-                Calendar.objects.active_on(
-                    self.date, calendar_ids, scotland=scotland
-                ).values_list("id", flat=True)
+            self.calendar_ids = get_active_calendar_ids(
+                routes, self.date, scotland, calendar_ids
             )
-            self.yesterday_calendar_ids = list(
-                Calendar.objects.active_on(
-                    self.yesterday, calendar_ids, scotland=scotland
-                ).values_list("id", flat=True)
+            self.yesterday_calendar_ids = get_active_calendar_ids(
+                routes, self.yesterday, scotland, calendar_ids
             )
 
     def correct_directions(self, trips):
@@ -661,13 +682,9 @@ class Grouping:
             .order_by("-id")[: len(self.trips) * 7]
         )
 
-        by_date = {}
+        by_date = defaultdict(dict)
         for journey in journeys:
-            date = journey.datetime.date()
-            if date in by_date:
-                by_date[date][journey.trip_id] = journey
-            else:
-                by_date[date] = {journey.trip_id: journey}
+            by_date[journey.date][journey.trip_id] = journey
 
         for date, by_trip in sorted(by_date.items()):
             yield date, [by_trip.get(trip.id) for trip in self.trips]
@@ -848,6 +865,8 @@ class Grouping:
                 and prev_trip.end == trip.end
                 and prev_trip.destination_id == trip.destination_id
                 and len(prev_trip.times) == len(trip.times)
+                # (don't remove real duplicates, e.g. FECS UTC)
+                and prev_trip.ticket_machine_code == trip.ticket_machine_code
             ):
                 continue
             prev_trip = trip

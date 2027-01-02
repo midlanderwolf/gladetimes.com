@@ -23,7 +23,7 @@ from django.core.mail import EmailMessage
 from django.core.paginator import Paginator
 from django.db import connection
 from django.db.models import Case, F, OuterRef, Prefetch, Q, StringAgg, Value, When
-from django.db.models.functions import Coalesce, Now
+from django.db.models.functions import Coalesce, Length, Now
 from django.http import (
     Http404,
     HttpResponse,
@@ -36,6 +36,8 @@ from django.urls import resolve, reverse
 from django.utils import timezone
 from django.utils.cache import patch_response_headers
 from django.utils.functional import SimpleLazyObject
+from django.utils.html import escape
+from django.utils.safestring import mark_safe
 from django.views.decorators.cache import cache_control
 from django.views.decorators.http import last_modified
 from django.views.generic.detail import DetailView
@@ -253,7 +255,7 @@ def not_found(request, exception):
         try:
             resolver_match = resolve(request.path[:-1])
             return resolver_match.func(request, **resolver_match.kwargs)
-        except Http404:
+        except (Http404, PermissionDenied):
             pass
 
     # anonymise request (cos response may be cached)
@@ -676,6 +678,7 @@ class AdminAreaDetailView(DetailView):
                 )
             )
             context["services"] = sorted(services, key=Service.get_order)
+            context["colours"] = get_colours(context["services"])
             context["modes"] = {
                 service.mode for service in context["services"] if service.mode
             }
@@ -747,7 +750,7 @@ class LocalityDetailView(UppercasePrimaryKeyMixin, DetailView):
                 service__current=True,
             )
             .annotate(line_names=stop_line_names)
-            .order_by("common_name", "indicator")
+            .order_by("common_name", Length("indicator"), "indicator")
             .defer("latlong")
         )
 
@@ -825,8 +828,9 @@ def get_departures_context(stop, services, form_data, stops=None) -> dict:
         context["stoparea"] = stop
         for child_stop in stops:
             if " " in child_stop.indicator:
-                prefix = child_stop.indicator.split(" ")[0].title()
-                context["indicator_prefix"] = prefix  # Stand, Stance, Stop
+                # Stand, Stance, Stop, Platform ('Eastbound Platform 6')
+                prefix = child_stop.indicator.split()[-2].title()
+                context["indicator_prefix"] = prefix
                 break
         if "breadcrumb" in context and child_stop.locality:
             context["breadcrumb"] += [child_stop.locality.parent, child_stop.locality]
@@ -911,7 +915,7 @@ class StopPointDetailView(DetailView):
 
         nearby = (
             StopPoint.objects.filter(active=True)
-            .order_by("common_name", "indicator")
+            .order_by("common_name", Length("indicator"), "indicator")
             .filter(service__current=True)
         )
 
@@ -1011,7 +1015,7 @@ class StopAreaDetailView(DetailView):
         stops = (
             self.object.stoppoint_set.filter(service__current=True)
             .annotate(line_names=stop_line_names)
-            .order_by("common_name", "indicator")
+            .order_by("common_name", Length("indicator"), "indicator")
         )
         context["children"] = stops
 
@@ -1212,8 +1216,12 @@ class OperatorDetailView(DetailView):
 
         if not context["services"] and not context["vehicles"]:
             alternative = Operator.objects.filter(
+                Q(name=self.object.name)
+                | Q(
+                    operatorcode__code=self.object.slug,
+                    operatorcode__source__name="slug",
+                ),
                 operator_has_current_services,
-                name=self.object.name,
             ).first()
             if alternative:
                 return redirect(alternative)
@@ -1318,6 +1326,7 @@ class ServiceDetailView(DetailView):
                 tariff__services=self.object,
                 tariff__source__published=True,
             )
+            .exclude(tariff__valid_between__fully_lt=(timezone.now(), None))
             .select_related("tariff", "user_profile", "sales_offer_package")
             .order_by("tariff")
         )
@@ -1563,10 +1572,6 @@ class ServiceDetailView(DetailView):
                     field=form.cleaned_data["field"],
                     defaults={"value": form.cleaned_data["value"]},
                 )
-                setattr(
-                    self.object, form.cleaned_data["field"], form.cleaned_data["value"]
-                )
-                self.object.save(update_fields=[form.cleaned_data["field"]])
 
         return redirect(self.object)
 
@@ -1919,11 +1924,24 @@ def search(request):
                 field = "description" if key == "services" else "name"
                 headlines = dict(
                     queryset.model.objects.filter(pk__in=[obj.pk for obj in page])
-                    .annotate(headline=SearchHeadline(field, query, config="english"))
+                    .annotate(
+                        headline=SearchHeadline(
+                            field,
+                            query,
+                            config="english",
+                            start_sel="\ue000",
+                            stop_sel="\ue001",
+                        )
+                    )
                     .values_list("pk", "headline")
                 )
                 for obj in page:
-                    obj.headline = headlines[obj.pk]
+                    # ts_headline doesn't escape HTML in the source text
+                    obj.headline = mark_safe(
+                        escape(headlines[obj.pk])
+                        .replace("\ue000", "<b>")
+                        .replace("\ue001", "</b>")
+                    )
 
                 context[key] = page
 

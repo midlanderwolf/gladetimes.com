@@ -178,10 +178,18 @@ class VehiclesTests(TestCase):
 
     def test_fleet_lists(self):
         # operator has no vehicles
-        with self.assertNumQueries(2):
+        with self.assertNumQueries(3):
             response = self.client.get("/operators/bova-and-over/vehicles")
             self.assertEqual(404, response.status_code)
             self.assertFalse(str(response.context["exception"]))
+
+        # operator has no vehicles, but another operator has its slug as an old slug
+        self.lynx.operatorcode_set.create(
+            source=DataSource.objects.create(name="slug"), code="bova-and-over"
+        )
+        with self.assertNumQueries(3):
+            response = self.client.get("/operators/bova-and-over/vehicles")
+        self.assertRedirects(response, "/operators/lynx/vehicles")
 
         # operator doesn't exist
         with self.assertNumQueries(2):
@@ -287,6 +295,7 @@ class VehiclesTests(TestCase):
                     "slug": "lynx-2",
                     "fleet_code": "1",
                     "reg": "FD54JYA",
+                    "formatted_reg": "FD54 JYA",
                 },
                 "route_name": "2",
                 "destination": "",
@@ -800,11 +809,7 @@ https://www.flickr.com/photos/goodwinjoshua/51046126023/ blah""",
             response = self.client.post(url, initial)
             self.assertEqual(
                 response.context["form"].errors,
-                {
-                    "other_colour": [
-                        "An HTML5 simple color must be a Unicode string seven characters long."
-                    ]
-                },
+                {"other_colour": ["Must be a colour like #ff0000"]},
             )
 
     def test_remove_fleet_number(self):
@@ -1186,6 +1191,10 @@ https://www.flickr.com/photos/goodwinjoshua/51046126023/ blah""",
             response = self.client.get("/vehicles.json?id=1,2")
         self.assertEqual(response.json(), [])
         self.assertEqual(response.headers["ETag"], '"d751713988987e9331980363e24189ce"')
+        self.assertNotIn("Cache-Control", response.headers)
+
+        response = self.client.get("/vehicles.json")
+        self.assertEqual(response.headers["Cache-Control"], "s-maxage=10")
 
 
 class CalculateBearingTest(SimpleTestCase):

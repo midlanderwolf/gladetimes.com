@@ -2,7 +2,6 @@ import zipfile
 from collections import defaultdict
 from datetime import datetime, timedelta
 
-import folium
 from django.contrib.admin.views.decorators import staff_member_required
 from django.contrib.auth.decorators import login_required, permission_required
 from django.core.cache import cache
@@ -46,6 +45,7 @@ from vehicles.forms import DateForm, TripUpdatesFeedForm
 from vehicles.models import Vehicle, VehicleJourney
 
 from . import snap as snap_utils
+from . import tasks
 from .formatting import format_timedelta
 from .forms import (
     RouteLinkFormSet,
@@ -53,7 +53,6 @@ from .forms import (
     SnapForm,
     UploadGTFSForm,
 )
-from .gtfs_utils import handle_gtfs_upload
 from .models import (
     BankHolidayDate,
     Calendar,
@@ -121,6 +120,8 @@ def route_link_view(request, pk):
     start = [route_link.from_stop.latlong.y, route_link.from_stop.latlong.x]
     end = [route_link.to_stop.latlong.y, route_link.to_stop.latlong.x]
 
+    import folium
+
     m = folium.Map()
     m.fit_bounds([start, end])
 
@@ -183,6 +184,8 @@ def snap(request):
     proposals, problems = (
         snap_utils.propose(journey, service, coords) if len(coords) > 1 else ([], [])
     )
+
+    import folium
 
     colours = ("#e6194b", "#3cb44b", "#4363d8", "#f58231", "#911eb4", "#008080")
     m = folium.Map(tiles="Stadia.OSMBright")
@@ -311,6 +314,22 @@ class ImportTaskDetailView(DetailView):
             self.object.source,
         ]
         return context
+
+
+@require_GET
+@login_required
+def importtask_file(request, source_id, pk):
+    task = get_object_or_404(ImportTask, source=source_id, pk=pk)
+    if not task.file:
+        raise Http404
+    open_file = task.file.open("rb")
+    extension = "zip" if zipfile.is_zipfile(open_file) else "xml"
+    open_file.seek(0)
+    return FileResponse(
+        open_file,
+        as_attachment=True,
+        filename=f"{task.source_id}-{task.started_at:%Y-%m-%d}-{task.id}.{extension}",
+    )
 
 
 def open_source_file(source, code):
@@ -442,7 +461,11 @@ def stop_times_json(request, atco_code):
             "'limit' isn't in the right format (an integer or nothing)"
         )
 
-    routes = Route.objects.filter(service__in=services).select_related("source")
+    routes = (
+        Route.objects.filter(service__in=services)
+        .select_related("source")
+        .with_service_modified_at()
+    )
 
     departures = live.TimetableDepartures(stop, services, None, routes, by_trip)
     time_since_midnight = timedelta(
@@ -866,7 +889,22 @@ def upload_gtfs(request):
     context = {"form": form}
 
     if request.method == "POST" and form.is_valid():
-        source = handle_gtfs_upload(**form.cleaned_data)
+        source, _ = DataSource.objects.get_or_create(
+            name=form.cleaned_data["source_name"]
+        )
+        source.datetime = timezone.now()
+        source.save(update_fields=["datetime"])
+
+        file = form.cleaned_data["file"]
+        task = ImportTask(
+            source=source,
+            started_at=source.datetime,
+            file_size=file.size,
+            file=storages["archive"].save(source.get_archive_path(), file),
+        )
+        task.save()
+
+        tasks.handle_gtfs_upload(task.id, form.cleaned_data["note"])
 
         return redirect(source)
 

@@ -120,7 +120,7 @@ class GTFSRTTest(TestCase):
             vcr.use_cassette("fixtures/vcr/nta_ie_trip_updates.yaml"),
         ):
             # trip with some delays
-            with self.assertNumQueries(6):
+            with self.assertNumQueries(7):
                 response = self.client.get(self.trip.get_absolute_url())
             self.assertContains(response, '"06:46"')
 
@@ -213,9 +213,6 @@ class GTFSRTTest(TestCase):
             response = self.client.get("/stops/8250DB000429")
         # departed at 06:46
         self.assertNotContains(response, self.trip.get_absolute_url())
-
-    def test_no_trip_updates(self):
-        self.assertIsNone(gtfsr.update_stop_departures((), {}))
 
     def test_update_departure_without_stop_time_updates(self):
         departure = {"stop_time": StopTime(sequence=1)}

@@ -35,6 +35,7 @@ from ...models import (
     DataQualityObservation,
     DodgyRouteLink,
     Garage,
+    ImportTask,
     Note,
     PositioningLink,
     Route,
@@ -175,6 +176,35 @@ class ImportTransXChangeTest(TestCase):
         open_zipfile.write(FIXTURES_DIR / filename, arcname=arcname or filename)
 
     @time_machine.travel("3 October 2016")
+    def test_task_counts(self):
+        # like import_passenger: several tasks sharing service_ids and route_ids
+        command = import_transxchange.Command()
+        command.set_up()
+        command.service_ids = set()
+        command.route_ids = set()
+        command.open_data_operators = set()
+        command.incomplete_operators = set()
+        command.set_region("EA.zip")
+        command.source.datetime = timezone.now()
+
+        for filename in ("ea_20-12-_-y08-1.xml", "ea_21-13B-B-y08-1.xml"):
+            command.start_task()
+            with open(FIXTURES_DIR / filename, "rb") as open_file:
+                command.handle_file(open_file, filename)
+            command.finish_task()
+
+        self.assertEqual(
+            [
+                (task.services, task.routes, task.trips)
+                for task in ImportTask.objects.order_by("id")
+            ],
+            [
+                (1, 1, Trip.objects.filter(route__line_name="12").count()),
+                (1, 1, Trip.objects.filter(route__line_name="13B").count()),
+            ],
+        )
+
+    @time_machine.travel("3 October 2016")
     def test_east_anglia(self):
         self.handle_files("EA.zip", ["ea_20-12-_-y08-1.xml", "ea_21-13B-B-y08-1.xml"])
 
@@ -259,7 +289,7 @@ class ImportTransXChangeTest(TestCase):
             with self.assertNumQueries(21):
                 res = self.client.get(url)
 
-            with self.assertNumQueries(16):
+            with self.assertNumQueries(13):
                 res_2 = self.client.get(url)
 
         self.assertEqual(res.text, res_2.text)
@@ -331,7 +361,7 @@ class ImportTransXChangeTest(TestCase):
 
         self.assertContains(
             response,
-            'data from <a href="https://www.travelinedata.org.uk/" rel="nofollow">'
+            'data from <a href="https://www.travelinedata.org.uk/traveline-open-data" rel="nofollow">'
             "the Traveline National Dataset (TNDS)</a>",
         )
 
@@ -1106,7 +1136,7 @@ class ImportTransXChangeTest(TestCase):
         # self.assertContains(res, 'Timetable changes from <a href="?date=2017-09-03">Sunday 3 September 2017</a>')
         # self.assertContains(res, f'data-service="{service.id},{duplicate.id}"></div')
 
-        with time_machine.travel("1 October 2017"), self.assertNumQueries(19):
+        with time_machine.travel("1 October 2017"), self.assertNumQueries(20):
             res = self.client.get(service.get_absolute_url())
         # self.assertContains(res, """
         #         <thead>

@@ -51,14 +51,24 @@
     <thead>
         <th scope="col" class="shortish">started at</th>
         <th scope="col" class="shortish">time taken</th>
+        <th scope="col" class="shortish">file size</th>
+        <th scope="col" class="short">services</th>
+        <th scope="col" class="short">routes</th>
+        <th scope="col" class="short">trips</th>
         <th scope="col" class="shortish">data quality observations</th>
+        <th scope="col">comment</th>
     </thead>
     <tbody>
     {% for task in updates %}
         <tr>
             <td>{{ task.started_at }}</td>
-            <td>{{ task.duration }}</td>
+            <td>{{ task.duration|default:"in progress" }}</td>
+            <td>{% if task.file %}<a href="{{ task.get_file_url }}">{{ task.file_size|filesizeformat }}</a>{% elif task.file_size %}{{ task.file_size|filesizeformat }}{% endif %}</td>
+            <td>{{ task.services|default_if_none:"" }}</td>
+            <td>{{ task.routes|default_if_none:"" }}</td>
+            <td>{{ task.trips|default_if_none:"" }}</td>
             <td><a href="{{ task.get_absolute_url }}">{{ task.observations }}</a></td>
+            <td>{{ task.comment }}</td>
         </tr>
     {% endfor %}
     </tbody>

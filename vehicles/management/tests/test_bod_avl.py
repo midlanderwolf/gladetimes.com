@@ -578,6 +578,7 @@ class BusOpenDataVehicleLocationsTest(TestCase):
                     "slug": "none-bb62-bus",
                     "fleet_code": "104",
                     "reg": "BB62BUS",
+                    "formatted_reg": "BB62 BUS",
                 },
                 "route_name": "146",
                 "time_aware_polyline": "iifIokk~Hsxrhw~A",
@@ -2066,6 +2067,64 @@ class BusOpenDataVehicleLocationsTest(TestCase):
             cycle([live[-1], stale], "22:47:40")
             self.assertEqual(coordinates(), [-2.94602, 53.43853])
 
+    def test_stuck_position_after_expiry(self):
+        # a stuck GPS keeps reporting the same position with new timestamps -
+        # after the Redis key expires (15 minutes after the position's timestamp)
+        # it shouldn't reappear with a new timestamp
+        command = import_bod_avl.Command()
+        command.source = self.source
+
+        vehicle = Vehicle.objects.create(code="80556", reg="SN26XZP")
+        VehicleCode.objects.create(code="SCMY:80556", scheme="BODS", vehicle=vehicle)
+
+        def item(recorded_at, longitude):
+            return {
+                "RecordedAtTime": f"2026-10-28T{recorded_at}+00:00",
+                "MonitoredVehicleJourney": {
+                    "LineRef": "17A",
+                    "PublishedLineName": "17A",
+                    "DirectionRef": "outbound",
+                    "OperatorRef": "SCMY",
+                    "FramedVehicleJourneyRef": {
+                        "DataFrameRef": "2026-10-28",
+                        "DatedVehicleJourneyRef": "1562",
+                    },
+                    "OriginAimedDepartureTime": "2026-10-28T22:04:00+00:00",
+                    "VehicleLocation": {"Longitude": longitude, "Latitude": "53.44"},
+                    "VehicleRef": "80556",
+                },
+            }
+
+        def cycle(items, when):
+            command.source.datetime = datetime.fromisoformat(f"2026-10-28T{when}+00:00")
+            (changed, changed_journey, ci, cj, _) = command.get_changed_items(items)
+            command.handle_items(changed_journey, cj)
+            command.handle_items(changed, ci)
+
+        with patch_redis_client() as redis_client:
+            key = f"vehicle{vehicle.id}"
+
+            cycle([item("22:10:00", "-2.93")], "22:10:05")
+            self.assertEqual(
+                json.loads(redis_client.get(key))["datetime"],
+                "2026-10-28T22:10:00+00:00",
+            )
+
+            cycle([item("22:20:00", "-2.93")], "22:20:05")  # stuck
+            self.assertEqual(
+                json.loads(redis_client.get(key))["datetime"],
+                "2026-10-28T22:10:00+00:00",
+            )
+
+            redis_client.delete(key)  # expired
+            cycle([item("22:26:00", "-2.93")], "22:26:05")  # still stuck
+            self.assertIsNone(redis_client.get(key))
+
+            cycle([item("22:27:00", "-2.94")], "22:27:05")  # moved
+            self.assertEqual(
+                json.loads(redis_client.get(key))["coordinates"], [-2.94, 53.44]
+            )
+
     def test_alternating_journeys(self):
         # (trentbarton 116) successive updates alternate between two journeys
         command = import_bod_avl.Command()
@@ -2150,7 +2209,7 @@ class BusOpenDataVehicleLocationsTest(TestCase):
             ]
         )
 
-        def handheld(recorded_at, item_identifier):
+        def handheld(recorded_at, item_identifier, longitude="-1.538119"):
             # stationary "Handheld" ticket machine at Harrogate Bus Station
             return {
                 "RecordedAtTime": recorded_at,
@@ -2169,7 +2228,7 @@ class BusOpenDataVehicleLocationsTest(TestCase):
                     "DestinationRef": "Harrogate_Bus_Station",
                     "DestinationName": "Machine",
                     "VehicleLocation": {
-                        "Longitude": "-1.538119",
+                        "Longitude": longitude,
                         "Latitude": "53.993554",
                     },
                     "BlockRef": "0",
@@ -2231,7 +2290,7 @@ class BusOpenDataVehicleLocationsTest(TestCase):
             command.handle_items(changed_journey, cj)
             command.handle_items(changed, ci)
 
-        with patch_redis_client():
+        with patch_redis_client() as redis_client:
             # first the bus reports from both machines at once
             cycle(
                 [handheld("2026-06-05T11:10:20+00:00", "bf87afe5"), actual],
@@ -2247,7 +2306,23 @@ class BusOpenDataVehicleLocationsTest(TestCase):
                 "2026-06-05T11:12:00+00:00",
             )
 
-        # the vehicle should still be shown on the 840, not dragged back to
-        # the bus station by the stationary handheld
-        vehicle = Vehicle.objects.get(code="2427_-_BF62UXX")
-        self.assertEqual(vehicle.latest_journey.route_name, "840")
+            # the vehicle should still be shown on the 840, not dragged back to
+            # the bus station by the stationary handheld
+            vehicle = Vehicle.objects.get(code="2427_-_BF62UXX")
+            self.assertEqual(vehicle.latest_journey.route_name, "840")
+            journey_840 = vehicle.latest_journey
+
+            # the handheld moves - its position mustn't go on the 840 journey
+            cycle(
+                [handheld("2026-06-05T11:12:30+00:00", "bb000000", "-1.537")],
+                "2026-06-05T11:12:40+00:00",
+            )
+
+            journey_id = json.loads(redis_client.get(f"vehicle{vehicle.id}"))[
+                "journey_id"
+            ]
+            self.assertNotEqual(journey_id, journey_840.id)
+            self.assertEqual(
+                VehicleJourney.objects.get(id=journey_id).route_name,
+                "Harrogate_Bus_Station",
+            )

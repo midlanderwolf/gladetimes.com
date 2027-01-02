@@ -1,5 +1,6 @@
 import datetime
 import logging
+import re
 from zoneinfo import ZoneInfo
 
 import requests
@@ -42,7 +43,8 @@ ALERT_CANCELLED_Q = Q(condition__in=ALERT_CANCELLATION_CONDITIONS) | Q(
 
 def get_departure_order(departure):
     if departure.get("live") and (
-        not departure["time"] or departure["time"].date() == departure["live"].date()
+        not departure.get("time")
+        or departure["time"].date() == departure["live"].date()
     ):
         time = departure["live"]
     else:
@@ -151,6 +153,12 @@ class RemoteDepartures(Departures):
         return self.departures_from_response(response)
 
 
+def get_platform(text: str | None) -> str | None:
+    """'Southbound - Platform 6' -> '6'"""
+    if text and (match := re.search(r"\bplatform (\w+)", text, re.IGNORECASE)):
+        return match[1].upper()
+
+
 class TflDepartures(RemoteDepartures):
     """Departures from the Transport for London API"""
 
@@ -171,7 +179,9 @@ class TflDepartures(RemoteDepartures):
         row = {
             "live": parse_datetime(item.get("expectedArrival")),
             "service": self.get_service(item.get("lineName")),
-            "destination": item.get("destinationName"),
+            "destination": (item.get("destinationName") or "").removesuffix(
+                " Underground Station"
+            ),
         }
         if item["modeName"] == "bus":
             row["vehicle"] = item["vehicleId"]
@@ -186,7 +196,27 @@ class TflDepartures(RemoteDepartures):
         return super().get_departures()
 
     def departures_from_response(self, res) -> list:
-        return self.departures_from_data(res.json())
+        data = res.json()
+        if self.stop.stop_type in {"FBT", "PLT"}:
+            # the API gives arrivals for the whole station - pick this platform's
+            line_names = {
+                line_name.lower()
+                for service in self.services
+                for line_name in service.get_line_names()
+            }
+            data = [
+                item
+                for item in data
+                if item.get("destinationNaptanId") != self.stop.stop_area_id
+                and (item.get("lineName") or "").lower() in line_names
+            ]
+        if platform := get_platform(self.stop.indicator):
+            data = [
+                item
+                for item in data
+                if get_platform(item.get("platformName")) == platform
+            ] or data
+        return self.departures_from_data(data)
 
     def departures_from_data(self, data) -> list:
         rows = [self.get_row(item) for item in data]
@@ -195,13 +225,19 @@ class TflDepartures(RemoteDepartures):
         codes = VehicleCode.objects.filter(scheme="BODS", code__in=codes)
         vehicles = {
             code.code.removeprefix(prefix): code.vehicle
-            for code in codes.select_related("vehicle")
+            for code in codes.select_related("vehicle__latest_journey")
         }
-        for row in rows:
+        for row, item in zip(rows, data):
             if (vehicle := row.get("vehicle")) and (vehicle := vehicles.get(vehicle)):
                 row["vehicle"] = vehicle
-                if vehicle.latest_journey_id:
-                    row["link"] = f"/map#journey={vehicle.latest_journey_id}"
+                # only if the vehicle is tracking this very journey
+                if (
+                    (journey := vehicle.latest_journey)
+                    and journey.code
+                    and journey.code == item.get("tripId")
+                    and row["live"] - journey.datetime < datetime.timedelta(hours=12)
+                ):
+                    row["link"] = f"/map#journey={journey.id}"
         rows.sort(key=lambda row: row["live"])
         return rows
 

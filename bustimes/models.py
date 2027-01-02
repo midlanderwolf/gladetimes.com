@@ -1,9 +1,11 @@
 from datetime import timedelta
+from itertools import groupby
 from urllib.parse import parse_qs
 
 from django.contrib.gis.db import models
 from django.core.exceptions import ValidationError
-from django.db.models import OuterRef, Q, Subquery
+from django.core.files.storage import storages
+from django.db.models import F, OuterRef, Q, Subquery
 from django.db.models.functions import Upper
 from django.urls import reverse
 from django.utils.timezone import localdate
@@ -113,6 +115,10 @@ class Version(models.Model):
 
 
 class RouteQuerySet(models.QuerySet):
+    def with_service_modified_at(self):
+        """for bustimes.utils.get_active_route_ids and get_active_calendar_ids"""
+        return self.annotate(service_modified_at=F("service__modified_at"))
+
     def active_on(self, when, revisions=True):
         routes = self
         if revisions:
@@ -120,6 +126,7 @@ class RouteQuerySet(models.QuerySet):
                 Q(start_date=None) | Q(start_date__lte=when),
                 ~Exists(
                     Route.objects.filter(
+                        Q(version=None) | Q(version=OuterRef("version")),
                         service__isnull=False,
                         source=OuterRef("source"),
                         service_code=OuterRef("service_code"),
@@ -302,6 +309,12 @@ class CalendarBankHoliday(models.Model):
         return f"not {self.bank_holiday}"
 
 
+def join_words(words, conjunction):
+    if len(words) == 1:
+        return words[0]
+    return f"{', '.join(words[:-1])} {conjunction} {words[-1]}"
+
+
 day_keys = (
     "Monday",
     "Tuesday",
@@ -410,10 +423,16 @@ class Calendar(models.Model):
         if not self.contains(date):
             return False
 
-        if getattr(self, f"{date:%a}".lower()):
-            for calendar_date in self.calendardate_set.all():
-                if not calendar_date.operation and calendar_date.contains(date):
-                    return False
+        if (
+            getattr(self, f"{date:%a}".lower())
+            and date not in self.bank_holiday_exclusions
+        ):
+            calendar_dates = self.calendardate_set.all()
+            if any(not cd.operation and cd.contains(date) for cd in calendar_dates):
+                return False
+            if any(cd.operation and not cd.special for cd in calendar_dates):
+                # serviced organisation (school term etc) dates of operation
+                return any(cd.operation and cd.contains(date) for cd in calendar_dates)
             return True
 
         for calendar_date in self.calendardate_set.all():
@@ -473,13 +492,25 @@ class Calendar(models.Model):
 
         description = str(self)
 
-        if self.bank_holiday_inclusions and not self.bank_holiday_exclusions:
-            description = f"{description} and bank holidays"
-        elif self.bank_holiday_exclusions and not self.bank_holiday_inclusions:
-            for date in self.bank_holiday_exclusions:
-                if getattr(self, f"{date:%a}".lower()):
-                    description = f"{description} (not bank holidays)"
-                    break
+        if inclusions := [
+            f"{date:%A %-d %B}"
+            for date in self.bank_holiday_inclusions
+            if self.contains(date) and not getattr(self, f"{date:%a}".lower())
+        ]:
+            # would not normally operate on day of the week
+            description = f"{description} (and {join_words(inclusions, 'and')})"
+
+        if exclusions := [
+            date
+            for date in self.bank_holiday_exclusions
+            if self.contains(date) and getattr(self, f"{date:%a}".lower())
+        ]:
+            # would normally operate on day of the week
+            exclusions = [
+                f"{join_words([f'{date:%-d}' for date in dates], 'or')} {month}"
+                for month, dates in groupby(exclusions, key=lambda date: f"{date:%B}")
+            ]
+            description = f"{description} (not {join_words(exclusions, 'or')})"
 
         if not today:
             today = localdate()
@@ -978,12 +1009,20 @@ class VehicleType(models.Model):
         return self.code
 
 
+def archive_storage():
+    return storages["archive"]
+
+
 class ImportTask(models.Model):
     source = models.ForeignKey("busstops.DataSource", models.DB_CASCADE)
     started_at = models.DateTimeField()
     finished_at = models.DateTimeField(null=True, blank=True)
-    # routes = models.PositiveSmallIntegerField(null=True, blank=True)
-    # services = models.PositiveSmallIntegerField(null=True, blank=True)
+    services = models.PositiveIntegerField(null=True, blank=True)
+    routes = models.PositiveIntegerField(null=True, blank=True)
+    trips = models.PositiveIntegerField(null=True, blank=True)
+    file_size = models.PositiveBigIntegerField(null=True, blank=True)
+    file = models.FileField(storage=archive_storage, max_length=255, blank=True)
+    comment = models.CharField(blank=True)
 
     def get_absolute_url(self):
         return reverse(
@@ -994,9 +1033,13 @@ class ImportTask(models.Model):
             ),
         )
 
+    def get_file_url(self):
+        return reverse("importtask_file", args=(self.source_id, self.id))
+
     def duration(self):
         if self.started_at and self.finished_at:
-            return self.finished_at - self.started_at
+            seconds = (self.finished_at - self.started_at).total_seconds()
+            return f"{seconds:.1f} seconds"
 
 
 class DataQualityObservation(models.Model):

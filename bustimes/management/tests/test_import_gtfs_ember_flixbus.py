@@ -22,7 +22,7 @@ from vehicles.models import Livery, VehicleJourney
 from vehicles.tasks import log_vehicle_journey
 
 from ...gtfs_utils import get_end_dist, get_passes, is_implausible, is_straight
-from ...models import Route, RouteLink, Trip
+from ...models import Calendar, Route, RouteLink, Trip
 
 FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures"
 
@@ -150,6 +150,12 @@ class FlixbusTest(TestCase):
         self.assertEqual(2, Service.objects.count())
         self.assertEqual(8, RouteLink.objects.count())
 
+        self.service.refresh_from_db()
+        self.assertEqual(self.service.service_code, "UZ000FLIX:UK004")
+        route = Route.objects.get(code="UK004")
+        self.assertEqual(route.line_id, "FLIX:UZ000FLIX:UK004:UK004")
+        self.assertEqual(route.line_name, "UK004")
+
         self.assertContains(response, "London - Northampton - Nottingham")
         self.assertContains(response, "London - Cambridge")
 
@@ -266,7 +272,7 @@ class FlixbusTest(TestCase):
             self.assertEqual(
                 [str(journey) for journey in journeys],
                 [
-                    "1 Apr 24 15:00 004 3210_285_40 ",
+                    "1 Apr 24 15:00 004 3210_285_40 inbound",
                     "1 Apr 24 10:45 004 UK004-3-1045042024-NOT#LVC-00  to London Victoria Coach Station",
                     "1 Apr 24 15:00 004 UK004-7-1500042024-NOT#LVC-00  to London Victoria Coach Station",
                     "1 Apr 24 11:00 004 UK004-6-1100042024-LVC#NOT-00  to Nottingham",
@@ -294,12 +300,12 @@ class FlixbusTest(TestCase):
                 sorted(journey.vehicle_id or -journey.id for journey in journeys),
             )
             self.assertIn("url", items[0]["service"])
+            self.assertEqual({item["service"]["line_name"] for item in items}, {"004"})
             self.assertIsNone(items[0]["heading"])  # not moved yet
 
             # a newer location - the heading is calculated from the previous one:
             entity = gtfs_realtime_pb2.FeedEntity()
             entity.vehicle.trip.trip_id = "UK004-3-1045042024-NOT#LVC-00"
-            entity.vehicle.trip.start_time = "10:45:00"
             entity.vehicle.trip.start_date = "20240401"
             entity.vehicle.position.latitude = 51.5
             entity.vehicle.position.longitude = -0.14
@@ -315,6 +321,47 @@ class FlixbusTest(TestCase):
                 redis_client.get(journeys[1].get_redis_key()),
                 b"t|[abhyH_b~i`eBuq@}n@{O",
             )
+
+    def test_flixbus_start_date(self):
+        command = import_gtfsr_flixbus.Command()
+        command.do_source()
+
+        calendar = Calendar.objects.create(
+            mon=True,
+            tue=True,
+            wed=True,
+            thu=True,
+            fri=True,
+            start_date="2026-12-28",
+            end_date="2027-01-08",
+            source=command.source,
+        )
+        trip = Trip(
+            calendar=calendar,
+            start=datetime.timedelta(hours=18, minutes=20),
+            end=datetime.timedelta(hours=24, minutes=40),
+        )
+
+        for when, start_date in (
+            ("2027-01-01T18:00:00+00:00", "2027-01-01"),  # waiting to start
+            ("2027-01-01T23:30:00+00:00", "2027-01-01"),
+            ("2027-01-02T00:20:00+00:00", "2027-01-01"),  # after midnight
+            ("2027-01-02T07:40:00+00:00", "2027-01-01"),  # seven hours late
+            ("2027-01-05T00:20:00+00:00", "2027-01-04"),
+            ("2027-01-03T12:00:00+00:00", None),  # doesn't run at weekends
+            ("2027-01-20T20:00:00+00:00", None),  # calendar has ended
+        ):
+            with self.subTest(when=when):
+                date = command.get_start_date(
+                    trip, datetime.datetime.fromisoformat(when)
+                )
+                self.assertEqual(date and str(date), start_date)
+
+        # waiting to start just after midnight
+        trip.start = datetime.timedelta(minutes=10)
+        trip.end = datetime.timedelta(hours=5)
+        when = datetime.datetime.fromisoformat("2027-01-04T23:55:00+00:00")
+        self.assertEqual(str(command.get_start_date(trip, when)), "2027-01-05")
 
     @time_machine.travel("2024-09-16")
     def test_import_gtfs_ember(self):
@@ -332,8 +379,14 @@ class FlixbusTest(TestCase):
             call_command("import_gtfs_ember")
 
         response = self.client.get("/operators/ember")
+        service = response.context["services"][0]
 
-        service = Service.objects.get(line_name="E1")
+        self.assertEqual(service.line_name, "E1")
+        self.assertEqual(service.service_code, "UZ000EMBR:E1")
+
+        route = service.route_set.get()
+        self.assertEqual(route.line_id, "EMBR:UZ000EMBR:E1:E1")
+        self.assertEqual(route.line_name, "E1")
 
         response = self.client.get(service.get_absolute_url())
         self.assertContains(response, "6200206520")

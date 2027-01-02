@@ -5,6 +5,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import ANY, patch
 
 import fakeredis
+import requests
 import time_machine
 from django.contrib.gis.geos import Point
 from django.core.files.storage import storages
@@ -30,12 +31,15 @@ from ...models import (
     BankHoliday,
     BankHolidayDate,
     CalendarBankHoliday,
+    DataQualityObservation,
     Garage,
+    ImportTask,
     Route,
     RouteLink,
     TimetableDataSource,
     VehicleType,
 )
+from ..commands import import_bod_timetables
 
 FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures"
 
@@ -57,6 +61,38 @@ class ImportBusOpenDataTest(TestCase):
             ]
         )
         cls.user = User.objects.create()
+
+    @use_cassette(FIXTURES_DIR / "bod_lynx.yaml")
+    def test_import_bod_download_error(self):
+        source = TimetableDataSource.objects.create(name="LYNX", search="LYNX")
+        source.operators.add("LYNX")
+
+        with (
+            TemporaryDirectory() as directory,
+            override_settings(DATA_DIR=Path(directory)),
+            patch(
+                "bustimes.management.commands.import_bod_timetables.download",
+                side_effect=requests.ReadTimeout,
+            ),
+            patch.object(
+                import_bod_timetables.TransXChangeCommand, "finish_services"
+            ) as finish_services,
+            self.assertLogs(
+                "bustimes.management.commands.import_bod_timetables", "ERROR"
+            ),
+        ):
+            call_command(
+                "import_bod_timetables", "0123456789abc19abc190123456789abc19abc19"
+            )
+
+        # carried on, to finish services for any other datasets
+        finish_services.assert_called_once()
+        # will try again next time
+        self.assertIsNone(
+            DataSource.objects.get(
+                url="https://data.bus-data.dft.gov.uk/timetable/dataset/35/download/"
+            ).datetime
+        )
 
     @use_cassette(FIXTURES_DIR / "bod_lynx.yaml")
     @time_machine.travel("2020-05-01T00:00:00Z", tick=False)
@@ -113,6 +149,10 @@ class ImportBusOpenDataTest(TestCase):
             api_key = "0123456789abc19abc190123456789abc19abc19"
 
             call_command("import_bod_timetables", api_key)
+            self.assertEqual(
+                ImportTask.objects.get().comment,
+                "Revised timetable due to COVID-19 outbreak",
+            )
 
             with self.assertNumQueries(1):
                 # no matching operator
@@ -123,6 +163,28 @@ class ImportBusOpenDataTest(TestCase):
                 call_command("import_bod_timetables", api_key)
 
             route = Route.objects.get()
+            self.assertFalse(DataQualityObservation.objects.exists())
+
+            command = import_bod_timetables.get_command()
+            command.source = route.source
+            command.start_task()
+            command.task_route_ids = {route.id}
+            import_bod_timetables.check_lines(command, ["54|Lynx", "6", "7x"])
+            self.assertEqual(
+                DataQualityObservation.objects.get(task=command.task).comment, "6, 7x"
+            )
+
+            command.start_task()
+            command.task_route_ids = {route.id}
+            import_bod_timetables.check_lines(command, ["6"])
+            self.assertEqual(
+                list(
+                    command.task.dataqualityobservation_set.values_list(
+                        "category", "comment"
+                    )
+                ),
+                [("missing lines", "6"), ("unlisted lines", "54")],
+            )
 
             self.client.force_login(self.user)
             response = self.client.get(route.get_absolute_url())
@@ -154,8 +216,8 @@ class ImportBusOpenDataTest(TestCase):
         response = self.client.get(route.service.get_absolute_url())
         self.assertContains(response, "school or works service")
 
-        self.assertEqual(route.service.colour.background, "#12198B")
-        self.assertEqual(route.service.colour.foreground, "#fff")
+        self.assertEqual(route.service.colour.background, "#12198b")
+        self.assertEqual(route.service.colour.foreground, "#ffffff")
 
         # LineColour
         response = self.client.get(f"/services/{route.service_id}/timetable")
@@ -224,23 +286,23 @@ Lynx/Bus Open Data Service (BODS)</a>, <time datetime="2020-04-01">1 April 2020<
             ]
         }
 
-        with self.assertNumQueries(8):
+        with self.assertNumQueries(9):
             response = self.client.get("/stops/2900W0321/times.json")
         self.assertEqual(response.json(), expected_json)
 
-        with self.assertNumQueries(8):
+        with self.assertNumQueries(9):
             response = self.client.get(
                 "/stops/2900W0321/times.json?when=2020-05-01T09:15:00%2b01:00"
             )
         self.assertEqual(response.json(), expected_json)
 
-        with self.assertNumQueries(8):
+        with self.assertNumQueries(9):
             response = self.client.get(
                 "/stops/2900W0321/times.json?when=2020-05-01T09:15:00"
             )
         self.assertEqual(response.json(), expected_json)
 
-        with self.assertNumQueries(8):
+        with self.assertNumQueries(9):
             response = self.client.get("/stops/2900W0321/times.json?limit=10")
         self.assertEqual(1, len(response.json()["times"]))
 
@@ -493,10 +555,15 @@ Lynx/Bus Open Data Service (BODS)</a>, <time datetime="2020-04-01">1 April 2020<
                     datetime.datetime.fromisoformat("2020-06-10T12:00:00+01:00"),
                 ),
             ) as download_if_modified:
-                with self.assertNumQueries(130):
+                with self.assertNumQueries(133):
                     call_command("import_bod_timetables", "stagecoach")
                 download_if_modified.assert_called_with(
                     path, DataSource.objects.get(name="Stagecoach East"), ANY
+                )
+                task = ImportTask.objects.get()
+                self.assertEqual(
+                    (task.services, task.routes, task.trips, task.file_size),
+                    (2, 2, 62, path.stat().st_size),
                 )
 
                 route_links = RouteLink.objects.order_by("id")
@@ -513,7 +580,7 @@ Lynx/Bus Open Data Service (BODS)</a>, <time datetime="2020-04-01">1 April 2020<
                 with self.assertNumQueries(1):
                     call_command("import_bod_timetables", "stagecoach", "SCOX")
 
-                with self.assertNumQueries(66):
+                with self.assertNumQueries(69):
                     call_command("import_bod_timetables", "stagecoach", "SCCM")
 
                 route_link.refresh_from_db()
@@ -532,6 +599,15 @@ Lynx/Bus Open Data Service (BODS)</a>, <time datetime="2020-04-01">1 April 2020<
             response = self.client.get(route.get_absolute_url())
             self.assertEqual(200, response.status_code)
             self.assertEqual("", response.filename)
+
+            task = ImportTask.objects.first()
+            self.assertEqual(task.file.name, source.get_archive_path())
+            response = self.client.get(task.get_file_url())
+            self.assertEqual(
+                response.headers["Content-Disposition"],
+                f'attachment; filename="{source.id}-2020-06-10-{task.id}.zip"',
+            )
+            self.assertEqual(b"".join(response.streaming_content), path.read_bytes())
 
             self.client.logout()
 
@@ -571,7 +647,7 @@ Lynx/Bus Open Data Service (BODS)</a>, <time datetime="2020-04-01">1 April 2020<
         BankHolidayDate.objects.create(
             bank_holiday=BankHoliday.objects.get(name="ChristmasDay"), date="2020-12-25"
         )
-        with self.assertNumQueries(19):
+        with self.assertNumQueries(18):
             response = self.client.get(
                 "/services/904-huntingdon-peterborough?date=2020-12-25"
             )

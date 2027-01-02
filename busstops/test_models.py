@@ -1,3 +1,4 @@
+from django.contrib.gis.geos import Point
 from django.test import TestCase
 
 from accounts.models import User
@@ -235,6 +236,15 @@ class StopPointTests(TestCase):
         stop = StopPoint(common_name="Bus Station stand V", indicator="Stand V")
         self.assertEqual("Bus Station stand V", stop.get_qualified_name())
 
+        stop = StopPoint(
+            atco_code="9400ZZLUKBN2",
+            common_name="Kilburn Underground Station",
+            indicator="Northbound Platform 2",
+            locality=Locality(name="Brondesbury"),
+        )
+        self.assertEqual("Kilburn (Northbound Platform 2)", stop.get_qualified_name())
+        self.assertEqual("2", stop.get_icon())
+
     def test_admin(self):
         self.client.force_login(self.user)
 
@@ -264,3 +274,17 @@ class StopPointTests(TestCase):
 
         stop.common_name = "Brecon Interchange Stop 12"
         self.assertEqual(stop.get_icon(), "12")
+
+    def test_get_street_view_heading(self):
+        for lon, lat, bearing, expected in (
+            (1.2914, 52.611, "SW", 135),  # Norwich
+            (-6.26, 53.35, "N", 270),  # Dublin
+            (-2.11, 49.18, "N", 270),  # Jersey
+            (-1.29, 50.58, "N", 270),  # Isle of Wight
+            (-1.62, 49.64, "N", 90),  # Cherbourg
+            (1.85, 50.95, "N", 90),  # Calais
+            (-115.15, 36.16, "SW", 315),  # Las Vegas
+        ):
+            stop = StopPoint(latlong=Point(lon, lat), bearing=bearing)
+            self.assertEqual(stop.get_street_view_heading(), expected)
+        self.assertIsNone(StopPoint(latlong=Point(0, 52)).get_street_view_heading())

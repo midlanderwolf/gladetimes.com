@@ -1,10 +1,11 @@
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta, timezone
 
+import time_machine
 from django.core.exceptions import ValidationError
-from django.test import TestCase
+from django.test import TestCase, override_settings
 
 from busstops.models import DataSource, Service, StopPoint
-from vehicles.models import Livery, Vehicle, VehicleCode
+from vehicles.models import Livery, Vehicle, VehicleCode, VehicleJourney
 
 from .management.commands import import_transxchange
 from .models import (
@@ -17,6 +18,8 @@ from .models import (
     Trip,
     Version,
 )
+from .timetables import Grouping
+from .utils import get_active_route_ids, get_descriptions
 from .views import stop_time_json
 
 
@@ -79,15 +82,36 @@ class BusTimesTest(TestCase):
         )
         calendar.bank_holiday_exclusions = [date(2021, 1, 5)]
         self.assertEqual(
-            "Tuesdays and Wednesdays (not bank holidays)",
+            "Tuesdays and Wednesdays (not 5 January)",
+            calendar.describe_for_timetable(),
+        )
+        self.assertFalse(calendar.allows(date(2021, 1, 5)))
+        self.assertTrue(calendar.allows(date(2021, 1, 6)))
+        calendar.bank_holiday_exclusions = [
+            date(2024, 12, 24),
+            date(2024, 12, 25),
+            date(2024, 12, 26),
+            date(2025, 1, 1),
+        ]
+        self.assertEqual(
+            "Tuesdays and Wednesdays (not 24 or 25 December or 1 January)",
             calendar.describe_for_timetable(),
         )
         calendar.bank_holiday_inclusions = [date(2021, 1, 2)]
         calendar.bank_holiday_exclusions = []
         self.assertEqual(
-            "Tuesdays and Wednesdays and bank holidays from Wednesday 5 February 2020",
+            "Tuesdays and Wednesdays (and Saturday 2 January) from Wednesday 5 February 2020",
             calendar.describe_for_timetable(date(2020, 1, 1)),
         )
+        # before start date
+        calendar.bank_holiday_inclusions = [date(2020, 1, 4)]
+        calendar.bank_holiday_exclusions = [date(2020, 1, 1)]
+        self.assertEqual(
+            "Tuesdays and Wednesdays from Wednesday 5 February 2020",
+            calendar.describe_for_timetable(date(2019, 12, 20)),
+        )
+        calendar.bank_holiday_inclusions = [date(2021, 1, 2)]
+        calendar.bank_holiday_exclusions = []
 
         calendar.summary = "Toby Young School of Assholery days"
         self.assertEqual(
@@ -103,11 +127,11 @@ class BusTimesTest(TestCase):
             2022, 6, 12
         )  # a Sunday – won't actually operate til Saturday...
         self.assertEqual(
-            "Saturdays and bank holidays from Saturday 18 June 2022",
+            "Saturdays from Saturday 18 June 2022",
             calendar.describe_for_timetable(date(2022, 6, 10)),
         )
         self.assertEqual(
-            "Saturdays and bank holidays",  # (from this Saturday, no need to specify)
+            "Saturdays",  # (from this Saturday, no need to specify)
             calendar.describe_for_timetable(date(2022, 6, 16)),
         )
 
@@ -134,6 +158,7 @@ class BusTimesTest(TestCase):
             start_date=date(2022, 7, 24),  # "and Sunday 24 July"
             end_date=date(2022, 7, 24),
             operation=True,
+            special=True,
             calendar=calendar,
         )
 
@@ -271,6 +296,135 @@ class BusTimesTest(TestCase):
         Trip.objects.filter(id=trip_2.id).update(calendar=weekdays)
         self.assertEqual(command.merge_split_trips(service.id), "merge")
         self.assertEqual(Trip.objects.get().stoptime_set.count(), 3)
+
+    def test_get_descriptions_dominoes(self):
+        routes = [
+            Route(
+                origin="Bristol Bus Station",
+                via="Temple Meads Station, Whitchurch, Pensford, Wells, Glastonbury",
+                destination="Wells Bus Station",
+            ),
+            Route(
+                origin="Wells Bus Station",
+                via="Glastonbury, Street, Ilchester",
+                destination="Yeovil Bus Station",
+            ),
+        ]
+        self.assertEqual(
+            get_descriptions(routes),
+            (
+                (),
+                [("Bristol Bus Station", "Wells Bus Station", "Yeovil Bus Station")],
+            ),
+        )
+
+    @override_settings(
+        CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
+    )
+    def test_get_active_route_ids_cache(self):
+        source = DataSource.objects.create(name="Lynx")
+        service = Service.objects.create(line_name="55")
+        route = Route.objects.create(
+            service=service, source=source, code="1", start_date=date(2022, 2, 1)
+        )
+
+        def get_ids():
+            routes = Route.objects.filter(service=service).with_service_modified_at()
+            return get_active_route_ids(routes, date(2022, 1, 1))
+
+        self.assertEqual(get_ids(), [])  # not started yet
+
+        route.start_date = date(2021, 1, 1)
+        route.save()
+        with self.assertNumQueries(1):  # just the routes - result is cached
+            self.assertEqual(get_ids(), [])
+
+        service.save()  # e.g. reimported
+        self.assertEqual(get_ids(), [route.id])
+
+    @time_machine.travel("2026-11-05")
+    def test_undated_timetable_superseded_route(self):
+        source = DataSource.objects.create(name="First")
+        service_7x = Service.objects.create(line_name="7X")
+        service_7 = Service.objects.create(line_name="7")
+        calendar = Calendar.objects.create(
+            mon=True,
+            tue=True,
+            wed=True,
+            thu=True,
+            fri=True,
+            sat=False,
+            sun=False,
+            start_date=date(2026, 10, 18),
+        )
+        route_7x = Route.objects.create(
+            service=service_7x,
+            source=source,
+            code="7-2026-10-18",
+            line_name="7X",
+            service_code="PH0007007:33",
+            revision_number=402,
+            start_date=date(2026, 10, 18),
+        )
+        Trip.objects.create(
+            route=route_7x,
+            calendar=calendar,
+            start=timedelta(hours=6),
+            end=timedelta(hours=7),
+        )
+
+        self.assertEqual(service_7x.get_timetable().routes, [route_7x])
+
+        # the 7X has been dropped from the newer revision
+        route_7 = Route.objects.create(
+            service=service_7,
+            source=source,
+            code="7-2026-11-01",
+            line_name="7",
+            service_code="PH0007007:33",
+            revision_number=403,
+            start_date=date(2026, 11, 1),
+        )
+        Trip.objects.create(
+            route=route_7,
+            calendar=calendar,
+            start=timedelta(hours=6),
+            end=timedelta(hours=7),
+        )
+        service_7x.save()
+        self.assertEqual(service_7x.get_timetable().routes, [])
+
+        # an ended route is kept if nothing else is active...
+        route_7x.end_date = date(2026, 10, 31)
+        route_7x.save()
+        service_7x.save()
+        self.assertEqual(service_7x.get_timetable().routes, [route_7x])
+
+        # ...but not if something is
+        ended_7 = Route.objects.create(
+            service=service_7,
+            source=source,
+            code="7-2026-10-18-b",
+            line_name="7",
+            service_code="PH0007007:33",
+            revision_number=402,
+            start_date=date(2026, 10, 18),
+            end_date=date(2026, 10, 31),
+        )
+        # and a future revision is kept
+        future_7 = Route.objects.create(
+            service=service_7,
+            source=source,
+            code="7-2026-11-15",
+            line_name="7",
+            service_code="PH0007007:33",
+            revision_number=404,
+            start_date=date(2026, 11, 15),
+        )
+        service_7.save()
+        routes = service_7.get_timetable().routes
+        self.assertEqual(routes, [route_7, future_7])
+        self.assertNotIn(ended_7, routes)
 
     def test_get_routes(self):
         sources = DataSource.objects.bulk_create(
@@ -533,6 +687,38 @@ class BusTimesTest(TestCase):
             active_routes(routes + extra_routes, date(2024, 4, 29)), [extra_routes[0]]
         )
 
+        # a higher revision in a future version doesn't supersede the current one yet
+        future = Version.objects.create(
+            source=tds,
+            name="mcgills_1714399999.zip",
+            start_date=date(2024, 6, 1),
+            end_date=date(2025, 6, 1),
+        )
+        future_route = Route.objects.create(
+            version=future,
+            code="mcgills_1714399999.zip/foo.xml",
+            source=ds,
+            service=Service.objects.create(line_name="2"),
+            line_name="2",
+            revision_number=1,
+            start_date=date(2024, 1, 1),
+        )
+        routes.append(future_route)
+        self.assertQuerySetEqual(active_routes(routes, date(2024, 5, 14)), [routes[1]])
+        self.assertQuerySetEqual(
+            active_routes(routes, date(2024, 6, 1)), [future_route]
+        )
+
+        # a lower revision in a newer version still applies (SNDR 46)
+        future_route.revision_number = 0
+        future_route.save(update_fields=["revision_number"])
+        Route.objects.filter(id=routes[1].id).update(
+            service=future_route.service, revision_number=3, start_date=date(2024, 1, 1)
+        )
+        self.assertQuerySetEqual(
+            active_routes(routes, date(2024, 6, 1)), [future_route]
+        )
+
     def test_garage(self):
         garage = Garage(code="LOW", name="LOWESTOFT TOWN")
         self.assertEqual(str(garage), "Lowestoft Town")
@@ -562,3 +748,26 @@ class BusTimesTest(TestCase):
             with self.assertRaises(ValidationError) as context:
                 source.full_clean()
             self.assertIn(error, context.exception.message_dict["search"][0])
+
+    def test_vehicles_by_date(self):
+        source = DataSource.objects.create(name="Test")
+        trips = [
+            Trip.objects.create(start=timedelta(minutes=30), end=timedelta(hours=1)),
+            Trip.objects.create(start=timedelta(hours=9), end=timedelta(hours=10)),
+        ]
+        vehicle = Vehicle.objects.create(code="1")
+        journey = VehicleJourney.objects.create(
+            trip=trips[0],
+            vehicle=vehicle,
+            source=source,
+            datetime=datetime(2026, 6, 20, 23, 30, tzinfo=UTC),
+            date=date(2026, 6, 21),
+        )
+
+        grouping = Grouping(False, None)
+        grouping.trips = trips
+
+        self.assertEqual(
+            list(grouping.vehicles_by_date()),
+            [(date(2026, 6, 21), [journey, None])],
+        )
